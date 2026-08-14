@@ -8,9 +8,9 @@ import logging
 import math
 from typing import Any, Final
 
-import aiohttp
 import vrchatapi
 import vrchatapi.exceptions
+from vrchatapi.websocket import VRChatWebSocket, VRChatWebSocketError
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -72,7 +72,7 @@ class VRChatAccountDataCoordinator(AsyncCleanups):
 
         self.users: dict[str, VRChatUserDataCoordinator] = {}
 
-        self.ws: aiohttp.ClientWebSocketResponse | None = None
+        self.ws: VRChatWebSocket | None = None
         self.ws_handler_task: asyncio.Task | None = None
 
         self._available = False
@@ -296,6 +296,7 @@ class VRChatAccountDataCoordinator(AsyncCleanups):
         old_ws = self.ws
         old_ws_handler_task = self.ws_handler_task
         self.ws = await self.api.ws_connect()
+        self.ws.on_error(self._ws_error_handler)
         self.available = True
         self.ws_handler_task = asyncio.create_task(self.ws_handler())
         self.ws_handler_task.add_done_callback(self.ws_handler_done(self.ws))
@@ -311,88 +312,103 @@ class VRChatAccountDataCoordinator(AsyncCleanups):
         """Handle websocket messages."""
         try:
             async with asyncio.timeout(WEBSOCKET_INACTIVE_TIMEOUT_SECOND) as timeout:
-                async for msg in self.ws:
+                async for event in self.ws:
                     timeout.reschedule(
                         asyncio.get_running_loop().time()
                         + WEBSOCKET_INACTIVE_TIMEOUT_SECOND
                     )
                     try:
-                        data: dict[str, Any] = msg.json()
-                        data["account_id"] = self.config_entry.unique_id
-                        data["config_entry_id"] = self.config_entry.entry_id
-                        try:
-                            if "type" in data:
-                                event_type = data["type"]
-                                if (
-                                    "content" in data
-                                    and event_type
-                                    not in VRCHAT_WEBSOCKET_EVENT_TYPES_WITH_STRING_CONTENT
-                                ):
-                                    try:
-                                        content: dict[str, Any] = json.loads(
-                                            data["content"]
-                                        )
-                                        data["content"] = content
-                                        if "userId" in content:
-                                            user_id: str = content["userId"]
-                                            if user_id in self.users:
-                                                user = self.users[user_id]
-                                                data["old_user"] = user.data
-                                                if (
-                                                    device_entry := user.device_entry
-                                                ) is not None:
-                                                    data["device_id"] = device_entry.id
-                                                user.handle_event(data)
-                                            elif (
-                                                event_type
-                                                != VRChatWebsocketEventType.FRIEND_DELETE
-                                            ):
-                                                if "user" in content:
-                                                    self.set_user(content["user"])
-                                                else:
-                                                    self.create_task(
-                                                        self.ensure_user(user_id)
-                                                    )
-                                        if isinstance(
-                                            (world := content.get("world")), dict
-                                        ) and (
-                                            (
-                                                world_id := process_vrchat_string(
-                                                    world.get("id")
-                                                )
-                                            )
-                                            is not None
-                                        ):
-                                            VRChatWorldData.get(world_id, world)
-                                        if (
-                                            (
-                                                world_id
-                                                := parse_vrchat_location_string(
-                                                    content.get("travelingToLocation")
-                                                )[0]
-                                            )
-                                            is not None
-                                            and world_id
-                                            not in VRCHAT_SPECIAL_LOCATION_STRINGS
-                                        ):
-                                            self.create_task(
-                                                VRChatWorldData.get(world_id).get_data()
-                                            )
-                                            content["travelingToWorldId"] = world_id
-                                    except Exception:
-                                        _LOGGER.exception(
-                                            EXCEPTION_MESSAGE_VRCHAT_WEBSOCKET_EVENT
-                                        )
-                            else:
-                                data["type"] = "error" if "err" in data else "unknown"
-                                _LOGGER.error(data)
-                        finally:
-                            self.hass.bus.async_fire(DOMAIN + "_event", data)
+                        self._handle_ws_message(json.loads(event.raw))
                     except Exception:
                         _LOGGER.exception(EXCEPTION_MESSAGE_VRCHAT_WEBSOCKET_EVENT)
         except TimeoutError:
             self.ws_handler_task = self.create_task(self.ws_handler())
             raise
+
+    def _handle_ws_message(self, data: dict[str, Any]) -> None:
+        """Handle a single websocket message."""
+        data["account_id"] = self.config_entry.unique_id
+        data["config_entry_id"] = self.config_entry.entry_id
+        try:
+            if "type" in data:
+                event_type = data["type"]
+                if (
+                    "content" in data
+                    and event_type
+                    not in VRCHAT_WEBSOCKET_EVENT_TYPES_WITH_STRING_CONTENT
+                ):
+                    try:
+                        content: dict[str, Any] = json.loads(data["content"])
+                        data["content"] = content
+                        if "userId" in content:
+                            user_id: str = content["userId"]
+                            if user_id in self.users:
+                                user = self.users[user_id]
+                                data["old_user"] = user.data
+                                if (
+                                    device_entry := user.device_entry
+                                ) is not None:
+                                    data["device_id"] = device_entry.id
+                                user.handle_event(data)
+                            elif (
+                                event_type
+                                != VRChatWebsocketEventType.FRIEND_DELETE
+                            ):
+                                if "user" in content:
+                                    self.set_user(content["user"])
+                                else:
+                                    self.create_task(self.ensure_user(user_id))
+                        if isinstance(
+                            (world := content.get("world")), dict
+                        ) and (
+                            (
+                                world_id := process_vrchat_string(
+                                    world.get("id")
+                                )
+                            )
+                            is not None
+                        ):
+                            VRChatWorldData.get(world_id, world)
+                        if (
+                            (
+                                world_id
+                                := parse_vrchat_location_string(
+                                    content.get("travelingToLocation")
+                                )[0]
+                            )
+                            is not None
+                            and world_id
+                            not in VRCHAT_SPECIAL_LOCATION_STRINGS
+                        ):
+                            self.create_task(
+                                VRChatWorldData.get(world_id).get_data()
+                            )
+                            content["travelingToWorldId"] = world_id
+                    except Exception:
+                        _LOGGER.exception(
+                            EXCEPTION_MESSAGE_VRCHAT_WEBSOCKET_EVENT
+                        )
+            else:
+                data["type"] = "error" if "err" in data else "unknown"
+                _LOGGER.error(data)
+        finally:
+            self.hass.bus.async_fire(DOMAIN + "_event", data)
+
+    async def _ws_error_handler(self, exc: Exception) -> None:
+        """Handle websocket errors."""
+        if isinstance(exc, VRChatWebSocketError) and exc.raw is not None:
+            try:
+                data: dict[str, Any] = json.loads(exc.raw)
+            except ValueError:
+                return
+            try:
+                self._handle_ws_message(data)
+            except Exception:
+                _LOGGER.exception(EXCEPTION_MESSAGE_VRCHAT_WEBSOCKET_EVENT)
+        else:
+            _LOGGER.exception(
+                EXCEPTION_MESSAGE_VRCHAT_WEBSOCKET_EVENT, exc_info=exc
+            )
 
     def ws_handler_done(self, ws):
         """On websocket message handler done."""

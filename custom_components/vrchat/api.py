@@ -1,11 +1,11 @@
 """VRChat API."""
 
-import asyncio
+import json
 from functools import cache, cached_property, wraps
 from http.cookiejar import Cookie
 
-import aiohttp
 import vrchatapi
+from vrchatapi.websocket import VRChatWebSocket
 
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 
@@ -90,27 +90,18 @@ class VRChatAPI(AsyncCleanups):
         """Worlds API."""
         return wrap_api_object(vrchatapi.WorldsApi(self.api_client))
 
-    @cached_property
-    def aiohttp_session(self):
-        """Aiohttp client session."""
-        session = aiohttp.ClientSession(
-            headers={"User-Agent": USER_AGENT}, proxy=self._proxy
-        )
-        self.add_to_cleanups(session.close)
-        return session
-
     async def get_current_user(self) -> CurrentUser:
         """Authenticate and get current user info."""
         return await self.auth_api.get_current_user()
 
     async def verify2_fa(self, code: str):
         """Verify 2FA code."""
-        return await self.auth_api.verify2_fa(vrchatapi.TwoFactorAuthCode(code))
+        return await self.auth_api.verify2_fa(vrchatapi.TwoFactorAuthCode(code=code))
 
     async def verify2_fa_email_code(self, code: str):
         """Verify email 2FA code."""
         return await self.auth_api.verify2_fa_email_code(
-            vrchatapi.TwoFactorEmailCode(code)
+            vrchatapi.TwoFactorEmailCode(code=code)
         )
 
     async def get_friends(self, offset: int, n: int, offline: bool) -> list[User]:
@@ -131,12 +122,12 @@ class VRChatAPI(AsyncCleanups):
         """Get world by ID."""
         return await self.worlds_api.get_world(world_id)
 
-    async def ws_connect(self):
+    async def ws_connect(self) -> VRChatWebSocket:
         """Get a websocket API connection."""
-        ws = await self.aiohttp_session.ws_connect(
-            VRCHAT_WEBSOCKET_URL,
-            params={"authToken": self.cookie.get(CONF_COOKIE_AUTH)},
+        ws = VRChatWebSocket.from_client(
+            self.api_client, endpoint=VRCHAT_WEBSOCKET_URL, auto_reconnect=False
         )
+        await ws.connect()
         self.add_to_cleanups(ws.close)
         return ws
 
@@ -208,13 +199,15 @@ class _ApiWrapper:
         # Retrieve the attribute from the original object
         attr = getattr(self._obj, name)
 
-        # If it's a function/method, wrap it to run in a thread
+        # If it's a function/method, wrap it to return the raw JSON response
         if callable(attr):
 
             @wraps(attr)
             async def async_func(*args, **kwargs):
-                kwargs["_preload_content"] = False
-                return (await asyncio.to_thread(attr, *args, **kwargs)).json()
+                api_response = await getattr(
+                    self._obj, f"{name}_with_http_info"
+                )(*args, **kwargs)
+                return json.loads(api_response.raw_data)
 
             return async_func
 
