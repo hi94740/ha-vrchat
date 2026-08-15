@@ -9,5 +9,5 @@
   "after_dependencies": ["otp"],
   "integration_type": "hub",
   "iot_class": "cloud_push",
-  "requirements": ["vrchatapi-async==1.20.9"]
+  "requirements": ["vrchatapi-async==1.20.8dev2"]
 }
