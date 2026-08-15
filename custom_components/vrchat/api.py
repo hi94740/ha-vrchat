@@ -1,8 +1,8 @@
 """VRChat API."""
 
-import json
 from functools import cache, cached_property, wraps
 from http.cookiejar import Cookie
+import json
 
 import vrchatapi
 from vrchatapi.websocket import VRChatWebSocket
@@ -32,14 +32,14 @@ class VRChatAPI(AsyncCleanups):
     ):
         """Create API client."""
         self._config = config
-        apiConfig: vrchatapi.Configuration | None = None
+        api_config: vrchatapi.Configuration | None = None
         if config is not None:
-            apiConfig = vrchatapi.Configuration(
+            api_config = vrchatapi.Configuration(
                 username=config.get(CONF_USERNAME), password=config.get(CONF_PASSWORD)
             )
             self._proxy = config.get(CONF_PROXY)
-            apiConfig.proxy = self._proxy
-        self.api_client = vrchatapi.ApiClient(apiConfig)
+            api_config.proxy = self._proxy
+        self.api_client = vrchatapi.ApiClient(api_config)
         self.api_client.user_agent = USER_AGENT
         self.add_to_cleanups(self.api_client.close)
         self.cookie = cookie
@@ -204,9 +204,9 @@ class _ApiWrapper:
 
             @wraps(attr)
             async def async_func(*args, **kwargs):
-                api_response = await getattr(
-                    self._obj, f"{name}_with_http_info"
-                )(*args, **kwargs)
+                api_response = await getattr(self._obj, f"{name}_with_http_info")(
+                    *args, **kwargs
+                )
                 return json.loads(api_response.raw_data)
 
             return async_func

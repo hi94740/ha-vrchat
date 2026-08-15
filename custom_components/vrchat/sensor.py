@@ -11,7 +11,6 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .binary_sensor import VRChatUserIsInGameBinarySensor
 from .const import (
-    VRCHAT_SPECIAL_LOCATION_STRINGS,
     VRCHAT_USER_LOCATION_ICON_MAP,
     VRCHAT_USER_STATE_ICON_MAP,
     VRCHAT_USER_STATE_OPTIONS,
@@ -27,7 +26,11 @@ from .coordinator import (
     VRChatUserDataEntity,
     VRChatUserLocationEntityMixin,
 )
-from .utils import VRCHAT_WORLD_ID_PREFIX, process_vrchat_string
+from .utils import (
+    VRCHAT_SPECIAL_LOCATION_STRINGS,
+    VRCHAT_WORLD_ID_PREFIX,
+    process_vrchat_string,
+)
 from .world import VRChatWorldData
 
 

@@ -37,22 +37,22 @@ VRCHAT_WORLD_ID_PREFIX: Final = "wrld_"
 
 def parse_vrchat_location_string(s: str | None = None):
     """Proccess VRChat location string."""
-    worldId: str | None = None
-    instanceId: str | None = None
+    world_id: str | None = None
+    instance_id: str | None = None
     s = process_vrchat_string(s)
     if s is not None:
         for ss in VRCHAT_SPECIAL_LOCATION_STRINGS:
             if s.startswith(ss):
-                worldId = ss
-                instanceId = ss
-        if worldId is None:
+                world_id = ss
+                instance_id = ss
+        if world_id is None:
             if VRCHAT_LOCATION_STRING_DELIMITER in s:
-                worldId, instanceId = s.split(VRCHAT_LOCATION_STRING_DELIMITER, 1)
+                world_id, instance_id = s.split(VRCHAT_LOCATION_STRING_DELIMITER, 1)
             elif s.startswith(VRCHAT_WORLD_ID_PREFIX):
-                worldId = s
+                world_id = s
             else:
-                instanceId = s
-    return worldId, instanceId
+                instance_id = s
+    return world_id, instance_id
 
 
 EXCEPTION_MESSAGE_ASYNC_CLEANUP: Final = "Error during async clean up."

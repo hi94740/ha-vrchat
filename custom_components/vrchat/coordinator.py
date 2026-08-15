@@ -31,14 +31,18 @@ from .const import (
     DOMAIN,
     RESTART_DUE_TO_AUTH_ERROR_BACKOFFS,
     RETRY_DELAY_SECOND,
-    VRCHAT_SPECIAL_LOCATION_STRINGS,
     VRCHAT_USER_PAGE_BASE_URL,
     WEBSOCKET_INACTIVE_TIMEOUT_SECOND,
     VRChatUserState,
     VRChatWebsocketEventType,
 )
 from .store import InitialCurrentUserData, get_vrchat_auth_cookie_store
-from .utils import AsyncCleanups, parse_vrchat_location_string, process_vrchat_string
+from .utils import (
+    VRCHAT_SPECIAL_LOCATION_STRINGS,
+    AsyncCleanups,
+    parse_vrchat_location_string,
+    process_vrchat_string,
+)
 from .world import VRChatWorldData
 
 VRCHAT_WEBSOCKET_EVENT_TYPES_WITH_STRING_CONTENT = {
@@ -345,49 +349,32 @@ class VRChatAccountDataCoordinator(AsyncCleanups):
                             if user_id in self.users:
                                 user = self.users[user_id]
                                 data["old_user"] = user.data
-                                if (
-                                    device_entry := user.device_entry
-                                ) is not None:
+                                if (device_entry := user.device_entry) is not None:
                                     data["device_id"] = device_entry.id
                                 user.handle_event(data)
-                            elif (
-                                event_type
-                                != VRChatWebsocketEventType.FRIEND_DELETE
-                            ):
+                            elif event_type != VRChatWebsocketEventType.FRIEND_DELETE:
                                 if "user" in content:
                                     self.set_user(content["user"])
                                 else:
                                     self.create_task(self.ensure_user(user_id))
-                        if isinstance(
-                            (world := content.get("world")), dict
-                        ) and (
-                            (
-                                world_id := process_vrchat_string(
-                                    world.get("id")
-                                )
-                            )
+                        if isinstance((world := content.get("world")), dict) and (
+                            (world_id := process_vrchat_string(world.get("id")))
                             is not None
                         ):
                             VRChatWorldData.get(world_id, world)
                         if (
                             (
-                                world_id
-                                := parse_vrchat_location_string(
+                                world_id := parse_vrchat_location_string(
                                     content.get("travelingToLocation")
                                 )[0]
                             )
                             is not None
-                            and world_id
-                            not in VRCHAT_SPECIAL_LOCATION_STRINGS
+                            and world_id not in VRCHAT_SPECIAL_LOCATION_STRINGS
                         ):
-                            self.create_task(
-                                VRChatWorldData.get(world_id).get_data()
-                            )
+                            self.create_task(VRChatWorldData.get(world_id).get_data())
                             content["travelingToWorldId"] = world_id
                     except Exception:
-                        _LOGGER.exception(
-                            EXCEPTION_MESSAGE_VRCHAT_WEBSOCKET_EVENT
-                        )
+                        _LOGGER.exception(EXCEPTION_MESSAGE_VRCHAT_WEBSOCKET_EVENT)
             else:
                 data["type"] = "error" if "err" in data else "unknown"
                 _LOGGER.error(data)
@@ -406,9 +393,7 @@ class VRChatAccountDataCoordinator(AsyncCleanups):
             except Exception:
                 _LOGGER.exception(EXCEPTION_MESSAGE_VRCHAT_WEBSOCKET_EVENT)
         else:
-            _LOGGER.exception(
-                EXCEPTION_MESSAGE_VRCHAT_WEBSOCKET_EVENT, exc_info=exc
-            )
+            _LOGGER.exception(EXCEPTION_MESSAGE_VRCHAT_WEBSOCKET_EVENT, exc_info=exc)
 
     def ws_handler_done(self, ws):
         """On websocket message handler done."""
@@ -509,7 +494,7 @@ class VRChatAccountAuthFailed(ConfigEntryAuthFailed):
         self,
         config_entry: VRChatConfigEntry,
         translation_key: str = "auth_failed",
-        translation_placeholders: dict[str, str] = {},
+        translation_placeholders: dict[str, str] | None = None,
     ):
         """Fill in info."""
         super().__init__(
@@ -517,7 +502,7 @@ class VRChatAccountAuthFailed(ConfigEntryAuthFailed):
             translation_key=translation_key,
             translation_placeholders={
                 "config_entry_title": config_entry.title,
-                **translation_placeholders,
+                **(translation_placeholders or {}),
             },
         )
 
@@ -549,22 +534,22 @@ class VRChatUserDataCoordinator(AsyncCleanups):
         try:
             new_data["friend_of"] = self.account.current_user_data["id"]
             presence = new_data.get("presence", {})
-            worldId = process_vrchat_string(presence.get("world"))
-            instanceId = process_vrchat_string(presence.get("instance"))
+            world_id = process_vrchat_string(presence.get("world"))
+            instance_id = process_vrchat_string(presence.get("instance"))
             if (location := process_vrchat_string(new_data.get("location"))) is None:
                 location = (
                     process_vrchat_string(presence.get("location"))
-                    or worldId
-                    or instanceId
+                    or world_id
+                    or instance_id
                     or VRChatUserState.OFFLINE
                 )
                 new_data["location"] = location
             if "worldId" not in new_data or "instanceId" not in new_data:
-                parsed_worldId, parsed_instanceId = parse_vrchat_location_string(
+                parsed_world_id, parsed_instance_id = parse_vrchat_location_string(
                     location
                 )
-                new_data.setdefault("worldId", parsed_worldId or worldId)
-                new_data.setdefault("instanceId", parsed_instanceId or instanceId)
+                new_data.setdefault("worldId", parsed_world_id or world_id)
+                new_data.setdefault("instanceId", parsed_instance_id or instance_id)
             world_id = new_data["worldId"]
             if (not hasattr(self, "_data")) or self._data.get("worldId") != world_id:
                 if (world := self.world) is not None:
@@ -604,8 +589,8 @@ class VRChatUserDataCoordinator(AsyncCleanups):
     @property
     def destination_world(self):
         """Destination world."""
-        if (travelingToWorldId := self.data.get("travelingToWorldId")) is not None:
-            return VRChatWorldData.get(travelingToWorldId)
+        if (traveling_to_world_id := self.data.get("travelingToWorldId")) is not None:
+            return VRChatWorldData.get(traveling_to_world_id)
         return None
 
     @property

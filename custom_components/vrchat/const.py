@@ -3,11 +3,7 @@
 from enum import StrEnum
 from typing import Final
 
-from .utils import (
-    VRChatSpecialLocationString,
-    svg_file_uri,
-    VRCHAT_SPECIAL_LOCATION_STRINGS,
-)
+from .utils import VRChatSpecialLocationString, svg_file_uri
 
 DOMAIN = "vrchat"
 
