@@ -1,7 +1,7 @@
 {
   "domain": "vrchat",
   "name": "VRChat",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "codeowners": ["@hi94740"],
   "documentation": "https://github.com/hi94740/ha-vrchat",
   "issue_tracker": "https://github.com/hi94740/ha-vrchat/issues",
