@@ -1,17 +1,15 @@
 """Data update coordinator for the VRChat integration."""
 
 import asyncio
-from collections.abc import Callable, Coroutine
-from functools import cache, cached_property
 import json
 import logging
 import math
+from collections.abc import Callable, Coroutine
+from functools import cached_property
 from typing import Any, Final
 
 import vrchatapi
 import vrchatapi.exceptions
-from vrchatapi.websocket import VRChatWebSocket, VRChatWebSocketError
-
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import (
@@ -23,6 +21,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from vrchatapi.websocket import VRChatWebSocket, VRChatWebSocketError
 
 from .api import VRChatAPI
 from .api_data_types import User, WebsocketUserEvent
@@ -87,7 +86,11 @@ class VRChatAccountDataCoordinator(AsyncCleanups):
         self.add_entities_callback_map: dict[str, AddConfigEntryEntitiesCallback] = {}
 
         self.starting_task = self.create_task(self.__async_init__())
-        self.add_to_cleanups(self.starting_task.cancel)
+        self.add_to_cleanups(self._cancel_starting_task)
+
+    def _cancel_starting_task(self) -> None:
+        """Cancel the current startup or restart task."""
+        self.starting_task.cancel()
 
     async def __async_init__(self):
         """Async part of initialization."""
@@ -135,11 +138,16 @@ class VRChatAccountDataCoordinator(AsyncCleanups):
         Get a fresh copy of the API in the callback.
         The callback will be called a second time after reauthentication if an authentication error happened in the first try.
         """
+        api = self.api.copy()
         try:
-            return await callback(self.api.copy())
+            return await callback(api)
         except vrchatapi.exceptions.UnauthorizedException:
-            await self.restart()
-            return await callback(self.api)
+            pass
+        finally:
+            await api.close()
+
+        await self.restart()
+        return await callback(self.api)
 
     @cached_property
     def current_user(self):
@@ -238,7 +246,7 @@ class VRChatAccountDataCoordinator(AsyncCleanups):
         async with asyncio.TaskGroup() as tg:
             online_friends_task = tg.create_task(self._get_friends(False))
             offline_friends_task = tg.create_task(self._get_friends(True))
-            for i in self.users:
+            for i in list(self.users):
                 if not (i == self.current_user_data["id"] or i in friend_ids):
                     tg.create_task(self.users[i].close())
         self.set_user(self.current_user_data)
@@ -252,9 +260,11 @@ class VRChatAccountDataCoordinator(AsyncCleanups):
         async with asyncio.TaskGroup() as tg:
             for i in friend_ids:
                 if i not in fetched_friend_ids:
-                    tg.create_task(self.api.get_user(i)).add_done_callback(
-                        lambda task: self.set_user(task.result())
-                    )
+                    tg.create_task(self._fetch_and_set_user(i))
+
+    async def _fetch_and_set_user(self, user_id: str) -> None:
+        """Fetch a user and add it to the coordinator."""
+        self.set_user(await self.api.get_user(user_id))
 
     async def _get_friends(self, offline: bool) -> list[User]:
         friend_ids: list[str] = (
@@ -266,22 +276,24 @@ class VRChatAccountDataCoordinator(AsyncCleanups):
             return []
         page_size = 100
         page_count = math.ceil(len(friend_ids) / page_size)
-        friends: list[User] = []
+        tasks: list[asyncio.Task[list[User]]] = []
         async with asyncio.TaskGroup() as tg:
-            for i in range(page_count):
+            tasks.extend(
                 tg.create_task(
                     self.api.get_friends(
                         offset=i * page_size, n=page_size, offline=offline
                     )
-                ).add_done_callback(lambda task: friends.extend(task.result()))
-        return friends
+                )
+                for i in range(page_count)
+            )
+        return [friend for task in tasks for friend in task.result()]
 
     def set_user(self, data: User, overwrite=True):
         """Set a user data dict to users dict."""
         user_id = data["id"]
         if user_id in self.users:
+            user = self.users[user_id]
             if overwrite:
-                user = self.users[user_id]
                 user.data = data
         else:
             user = VRChatUserDataCoordinator(self, data)
@@ -305,11 +317,12 @@ class VRChatAccountDataCoordinator(AsyncCleanups):
         self.ws_handler_task = asyncio.create_task(self.ws_handler())
         self.ws_handler_task.add_done_callback(self.ws_handler_done(self.ws))
         self.add_to_cleanups(self.ws.close)
-        self.add_to_cleanups(self.ws_handler_task.cancel)
+        self._track_ws_handler_task(self.ws_handler_task)
         if old_ws is not None:
             self.create_task(old_ws.close())
             self.remove_from_cleanups(old_ws.close)
         if old_ws_handler_task is not None:
+            self._untrack_ws_handler_task(old_ws_handler_task)
             old_ws_handler_task.cancel()
 
     async def ws_handler(self):
@@ -326,7 +339,10 @@ class VRChatAccountDataCoordinator(AsyncCleanups):
                     except Exception:
                         _LOGGER.exception(EXCEPTION_MESSAGE_VRCHAT_WEBSOCKET_EVENT)
         except TimeoutError:
+            # Keep receiving updates until the reconnecting handler replaces this one.
+            # Do not add a callback here; it would schedule a duplicate reconnect.
             self.ws_handler_task = self.create_task(self.ws_handler())
+            self._track_ws_handler_task(self.ws_handler_task)
             raise
 
     def _handle_ws_message(self, data: dict[str, Any]) -> None:
@@ -353,10 +369,9 @@ class VRChatAccountDataCoordinator(AsyncCleanups):
                                     data["device_id"] = device_entry.id
                                 user.handle_event(data)
                             elif event_type != VRChatWebsocketEventType.FRIEND_DELETE:
-                                if "user" in content:
-                                    self.set_user(content["user"])
-                                else:
-                                    self.create_task(self.ensure_user(user_id))
+                                self.create_task(
+                                    self._async_handle_new_user_event(user_id, data)
+                                )
                         if isinstance((world := content.get("world")), dict) and (
                             (world_id := process_vrchat_string(world.get("id")))
                             is not None
@@ -377,9 +392,16 @@ class VRChatAccountDataCoordinator(AsyncCleanups):
                         _LOGGER.exception(EXCEPTION_MESSAGE_VRCHAT_WEBSOCKET_EVENT)
             else:
                 data["type"] = "error" if "err" in data else "unknown"
-                _LOGGER.error(data)
+                _LOGGER.error("%s", data)
         finally:
             self.hass.bus.async_fire(DOMAIN + "_event", data)
+
+    async def _async_handle_new_user_event(
+        self, user_id: str, data: WebsocketUserEvent
+    ) -> None:
+        """Fetch initial user data before applying the complete event."""
+        user = await self.ensure_user(user_id)
+        await user.async_handle_event(data)
 
     async def _ws_error_handler(self, exc: Exception) -> None:
         """Handle websocket errors."""
@@ -393,27 +415,40 @@ class VRChatAccountDataCoordinator(AsyncCleanups):
             except Exception:
                 _LOGGER.exception(EXCEPTION_MESSAGE_VRCHAT_WEBSOCKET_EVENT)
         else:
-            _LOGGER.exception(EXCEPTION_MESSAGE_VRCHAT_WEBSOCKET_EVENT, exc_info=exc)
+            _LOGGER.error(
+                EXCEPTION_MESSAGE_VRCHAT_WEBSOCKET_EVENT,
+                exc_info=(type(exc), exc, exc.__traceback__),
+            )
 
     def ws_handler_done(self, ws):
         """On websocket message handler done."""
 
         def callback(task: asyncio.Task):
-            self.remove_from_cleanups(task.cancel)
             not_timeout = True
+            should_restart = True
             try:
                 task.result()
             except TimeoutError:
                 not_timeout = False
             except asyncio.CancelledError:
-                pass
+                should_restart = False
             finally:
-                if not_timeout and self.ws is ws:
-                    self.available = False
-                if self.auto_restart:
-                    self.restart()
+                if should_restart and self.ws is ws:
+                    if not_timeout:
+                        self.available = False
+                    if self.auto_restart:
+                        self.restart()
 
         return callback
+
+    def _track_ws_handler_task(self, task: asyncio.Task) -> None:
+        """Track a websocket handler task for integration cleanup."""
+        self.add_to_cleanups(task.cancel)
+        task.add_done_callback(self._untrack_ws_handler_task)
+
+    def _untrack_ws_handler_task(self, task: asyncio.Task) -> None:
+        """Remove a completed websocket handler task from integration cleanup."""
+        self.remove_from_cleanups(task.cancel)
 
     def restart(self, delay=0):
         """Reauthenticate and start connection."""
@@ -422,13 +457,15 @@ class VRChatAccountDataCoordinator(AsyncCleanups):
             self.username,
             delay,
         )
-        self.starting_task.cancel()
+        if self.starting_task is not asyncio.current_task():
+            self.starting_task.cancel()
         self.starting_task = self.create_task(self._restart(delay))
         return self.starting_task
 
     async def _restart(self, delay):
         old_api = self.api
         self.api = old_api.copy()
+        self.add_to_cleanups(self.api.close)
         if delay > 0:
             await asyncio.sleep(delay)
         try:
@@ -468,11 +505,12 @@ class VRChatAccountDataCoordinator(AsyncCleanups):
             self.remove_from_cleanups(old_api.close)
             await old_api.close()
 
-    def close(self):
+    async def close(self) -> None:
         """Close."""
         self.auto_restart = False
-        self.starting_task.cancel()
-        return super().close()
+        self._cancel_starting_task()
+        self.remove_from_cleanups(self._cancel_starting_task)
+        await super().close()
 
 
 class VRChatAccountSetupFailed(ConfigEntryNotReady):
@@ -599,8 +637,7 @@ class VRChatUserDataCoordinator(AsyncCleanups):
         data_get = self.data.get
         return self._calculate_device_info(data_get("displayName"), data_get("bio"))
 
-    @cache
-    def _calculate_device_info(self, name: str, bio: str):
+    def _calculate_device_info(self, name: str | None, bio: str | None) -> DeviceInfo:
         user_id = self.data["id"]
         return DeviceInfo(
             identifiers={
@@ -637,9 +674,19 @@ class VRChatUserDataCoordinator(AsyncCleanups):
 
     async def update_user(self, data: vrchatapi.UpdateUserRequest):
         """Update user info."""
-        self.data = await self.account.use_api(
+        new_data = await self.account.use_api(
             lambda api: api.update_user(self.data["id"], data)
         )
+        old_data = self.data.copy()
+        presence = new_data.get("presence") or {}
+        if process_vrchat_string(new_data.get("location")) is not None or any(
+            process_vrchat_string(presence.get(key)) is not None
+            for key in ("location", "world", "instance")
+        ):
+            # Recalculate derived location fields when the response supplies presence.
+            for key in ("location", "worldId", "instanceId"):
+                old_data.pop(key, None)
+        self.data = {**old_data, **new_data}
 
     def setup_entities(
         self,
@@ -717,14 +764,14 @@ class VRChatUserDataCoordinator(AsyncCleanups):
                 ).get("location")
         self.data = new_data
 
-    def close(self):
+    async def close(self) -> None:
         """Close."""
         account = self.account
         account.users.pop(self.data["id"], None)
         account.remove_from_cleanups(self.close)
         if (world := self.world) is not None:
             world.unsubscribe(self.async_schedule_update_ha_state_of_world_entities)
-        return super().close()
+        await super().close()
 
 
 class VRChatUserDataEntity(Entity):
@@ -789,7 +836,9 @@ class VRChatUserDataEntity(Entity):
         """Get raw state from user data."""
         if key is None:
             key = cls.entity_description.key
-        return user_data.get(key) or user_data.get("presence", {}).get(key)
+        if key in user_data:
+            return user_data.get(key)
+        return user_data.get("presence", {}).get(key)
 
     @classmethod
     def get_state_from_user_data(cls, user_data: User, key: str | None = None):

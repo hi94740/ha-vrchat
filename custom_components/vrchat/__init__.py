@@ -57,11 +57,15 @@ async def async_unload_entry(hass: HomeAssistant, entry: VRChatConfigEntry) -> b
 
 async def async_remove_entry(hass: HomeAssistant, entry: VRChatConfigEntry) -> None:
     """Handle removal of an entry."""
-    cookie_store = get_vrchat_auth_cookie_store(hass, entry.unique_id)
+    unique_id = entry.unique_id
+    if unique_id is None:
+        return
+    cookie_store = get_vrchat_auth_cookie_store(hass, unique_id)
     if CONF_PASSWORD in entry.data:
         try:
             async with VRChatAPI(entry.data, await cookie_store.async_load()) as api:
                 await api.logout()
         except Exception:
             _LOGGER.exception("Error logging out.")
-    await VRChatAuthCookieStore.pop(entry.unique_id).async_remove()
+    if removed_cookie_store := VRChatAuthCookieStore.pop(unique_id, None):
+        await removed_cookie_store.async_remove()

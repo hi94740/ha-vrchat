@@ -1,10 +1,10 @@
 """VRChat worlds."""
 
 import asyncio
+import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-import logging
-from threading import Timer
+from typing import ClassVar
 
 from .api import VRChatAPI
 from .api_data_types import World
@@ -19,11 +19,17 @@ VRCHAT_WORLD_DATA_OBJECT_PRUNE_INTERVAL_SECOND = 3600
 class VRChatWorldData:
     """VRChat world data."""
 
-    registry: dict[str, VRChatWorldData] = {}
+    registry: ClassVar[dict[str, "VRChatWorldData"]] = {}
+    last_pruned: ClassVar[datetime] = datetime.min.replace(tzinfo=UTC)
 
     @classmethod
     def get(cls, world_id: str, data: World | None = None):
         """Get world data object. Update data if provided."""
+        now = datetime.now(UTC)
+        if now - cls.last_pruned >= timedelta(
+            seconds=VRCHAT_WORLD_DATA_OBJECT_PRUNE_INTERVAL_SECOND
+        ):
+            cls._prune_unused_world_data(now)
         registry = cls.registry
         world = registry.get(world_id)
         if world is None:
@@ -32,6 +38,14 @@ class VRChatWorldData:
         elif data is not None:
             world.data = data
         return world
+
+    @classmethod
+    def _prune_unused_world_data(cls, now: datetime) -> None:
+        """Remove expired world data without subscribers."""
+        for world_id, world in list(cls.registry.items()):
+            if world.should_invalidate and not world.subscribers:
+                del cls.registry[world_id]
+        cls.last_pruned = now
 
     def __init__(self, world_id: str, data: World | None = None):
         """Initialization."""
@@ -52,7 +66,7 @@ class VRChatWorldData:
     def data(self, new_data: World | None):
         self._data = new_data
         self.last_updated = datetime.now(UTC)
-        for callback in self.subscribers:
+        for callback in list(self.subscribers):
             callback(new_data)
 
     @property
@@ -65,33 +79,37 @@ class VRChatWorldData:
         if self.data is None:
             await asyncio.sleep(1)
         if self.data is None or self.should_invalidate:
-            if self.task is None:
+            if self.task is None or self.task.done():
                 self.task = asyncio.create_task(self._get_data())
             await self.task
         return self.data
 
     async def _get_data(self):
         try:
-            async with VRChatAPI() as api:
-                data = await asyncio.wait_for(
-                    api.get_world(self.id), RETRY_DELAY_SECOND
-                )
-                self.data = data
-                self.task = None
-                return data
-        except TimeoutError:
-            _LOGGER.exception("Fetch world data timed out. Retrying. ID: %s", self.id)
-            return await self._get_data()
-        except Exception:
-            _LOGGER.exception(
-                "Fetch world data failed. Retrying in %s seconds. ID: %s",
-                RETRY_DELAY_SECOND,
-                self.id,
-            )
-            await asyncio.sleep(RETRY_DELAY_SECOND)
-            return await self._get_data()
+            while True:
+                try:
+                    async with VRChatAPI() as api:
+                        data = await asyncio.wait_for(
+                            api.get_world(self.id), RETRY_DELAY_SECOND
+                        )
+                except TimeoutError:
+                    _LOGGER.exception(
+                        "Fetch world data timed out. Retrying. ID: %s", self.id
+                    )
+                except Exception:
+                    _LOGGER.exception(
+                        "Fetch world data failed. Retrying in %s seconds. ID: %s",
+                        RETRY_DELAY_SECOND,
+                        self.id,
+                    )
+                    await asyncio.sleep(RETRY_DELAY_SECOND)
+                else:
+                    self.data = data
+                    return data
+        finally:
+            self.task = None
 
-    def subscribe(self, callback: Callable[[World]]):
+    def subscribe(self, callback: Callable[[World | None], None]):
         """Subscribe to data update."""
         self.subscribers.append(callback)
 
@@ -100,20 +118,7 @@ class VRChatWorldData:
 
         return unsubscribe
 
-    def unsubscribe(self, callback: Callable[[World]]):
+    def unsubscribe(self, callback: Callable[[World | None], None]):
         """Unsubscribe from data update."""
         if callback in self.subscribers:
             self.subscribers.remove(callback)
-
-
-def _prune_unused_world_data():
-    registry = VRChatWorldData.registry
-    for world_id, world in registry.items():
-        if world.should_invalidate and len(world.subscribers) <= 0:
-            del registry[world_id]
-    Timer(
-        VRCHAT_WORLD_DATA_OBJECT_PRUNE_INTERVAL_SECOND, _prune_unused_world_data
-    ).start()
-
-
-Timer(VRCHAT_WORLD_DATA_OBJECT_PRUNE_INTERVAL_SECOND, _prune_unused_world_data).start()

@@ -27,7 +27,6 @@ from .coordinator import (
     VRChatUserLocationEntityMixin,
 )
 from .utils import (
-    VRCHAT_SPECIAL_LOCATION_STRINGS,
     VRCHAT_WORLD_ID_PREFIX,
     process_vrchat_string,
 )
@@ -144,6 +143,8 @@ class VRChatUserLocationSensor(
 ):
     """VRChat user location sensor entity."""
 
+    _attr_native_value = None
+
     entity_description = SensorEntityDescription(
         key="location", icon="mdi:map-marker", device_class=SensorDeviceClass.ENUM
     )
@@ -158,14 +159,21 @@ class VRChatUserLocationSensor(
     @property
     def options(self):
         """Dynamically return options based on known locations."""
+        special_options = [
+            *(location.value for location in VRChatSpecialLocationString),
+            VRChatUserState.ACTIVE_ON_WEB_OR_MOBILE.value,
+        ]
         return [
-            *VRCHAT_SPECIAL_LOCATION_STRINGS,
-            VRChatUserState.ACTIVE_ON_WEB_OR_MOBILE,
-            *[
-                world.data["name"]
-                for world in VRChatWorldData.registry.values()
-                if world.data
-            ],
+            *special_options,
+            *sorted(
+                {
+                    data["name"]
+                    for world in VRChatWorldData.registry.values()
+                    if (data := world.data) is not None
+                    and data.get("name") is not None
+                    and data["name"] not in special_options
+                }
+            ),
         ]
 
     @property
@@ -175,16 +183,16 @@ class VRChatUserLocationSensor(
             VRChatUserStateSensor.get_state_from_user_data(self.user.data)
             == VRChatUserState.ACTIVE_ON_WEB_OR_MOBILE
         ):
-            self._attr_native_value = VRChatUserState.ACTIVE_ON_WEB_OR_MOBILE
-        elif (self.get_state_from_user_data(self.user.data, "location")).startswith(
-            VRChatSpecialLocationString.TRAVELING
-        ):
-            self._attr_native_value = VRChatSpecialLocationString.TRAVELING
+            self._attr_native_value = VRChatUserState.ACTIVE_ON_WEB_OR_MOBILE.value
+        elif (
+            location := self.get_state_from_user_data(self.user.data, "location")
+        ) is not None and location.startswith(VRChatSpecialLocationString.TRAVELING):
+            self._attr_native_value = VRChatSpecialLocationString.TRAVELING.value
         else:
             name = self.vrchat_user_world_data_get("name")
             if name is None:
                 name = self.get_state_from_user_data(self.user.data, "worldId")
-            if not name.startswith(VRCHAT_WORLD_ID_PREFIX):
+            if name is not None and not name.startswith(VRCHAT_WORLD_ID_PREFIX):
                 self._attr_native_value = name
         return self._attr_native_value
 

@@ -2,12 +2,12 @@
 
 import asyncio
 import base64
-from collections.abc import Callable
-from enum import StrEnum
-from functools import cached_property
 import inspect
 import logging
-from typing import Final
+from collections.abc import Awaitable, Callable
+from enum import StrEnum
+from functools import cached_property
+from typing import Any, Final
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -20,6 +20,18 @@ def process_vrchat_string(s: str | None = None):
 def svg_file_uri(svg: str):
     """Turn svg string into file uri."""
     return f"data:image/svg+xml;charset=utf-8;base64,{base64.b64encode(svg.encode()).decode('ascii')}"
+
+
+def is_user_in_game(user_data: dict[str, Any]) -> bool | None:
+    """Return whether a user is present in a VRChat world."""
+    location = (
+        process_vrchat_string(user_data.get("location"))
+        or process_vrchat_string(user_data.get("world"))
+        or process_vrchat_string(user_data.get("instance"))
+    )
+    if location is None:
+        return None
+    return location not in {"offline", "offline:offline"}
 
 
 class VRChatSpecialLocationString(StrEnum):
@@ -43,8 +55,9 @@ def parse_vrchat_location_string(s: str | None = None):
     if s is not None:
         for ss in VRCHAT_SPECIAL_LOCATION_STRINGS:
             if s.startswith(ss):
-                world_id = ss
-                instance_id = ss
+                world_id = ss.value
+                instance_id = ss.value
+                break
         if world_id is None:
             if VRCHAT_LOCATION_STRING_DELIMITER in s:
                 world_id, instance_id = s.split(VRCHAT_LOCATION_STRING_DELIMITER, 1)
@@ -56,6 +69,18 @@ def parse_vrchat_location_string(s: str | None = None):
 
 
 EXCEPTION_MESSAGE_ASYNC_CLEANUP: Final = "Error during async clean up."
+ASYNC_CLEANUP_TIMEOUT_SECOND: Final = 10
+
+
+async def _async_run_cleanup(awaitable: Awaitable[Any]) -> None:
+    """Run an async cleanup without blocking other cleanup callbacks."""
+    try:
+        async with asyncio.timeout(ASYNC_CLEANUP_TIMEOUT_SECOND):
+            await awaitable
+    except TimeoutError:
+        _LOGGER.warning("Timed out during async clean up")
+    except Exception:
+        _LOGGER.exception(EXCEPTION_MESSAGE_ASYNC_CLEANUP)
 
 
 class AsyncCleanups:
@@ -67,11 +92,11 @@ class AsyncCleanups:
 
     @property
     def _closed(self):
-        return getattr(self, "__closed", False)
+        return getattr(self, "_closed_value", False)
 
     @_closed.setter
     def _closed(self, new_value):
-        self.__closed = new_value
+        self._closed_value = new_value
 
     @property
     def closed(self):
@@ -94,7 +119,7 @@ class AsyncCleanups:
         self._closed = True
         try:
             async with asyncio.TaskGroup() as tg:
-                for c in self._cleanups:
+                for c in list(self._cleanups):
                     try:
                         res = c()
                     except Exception:
@@ -102,7 +127,7 @@ class AsyncCleanups:
                         _LOGGER.exception(EXCEPTION_MESSAGE_ASYNC_CLEANUP)
 
                     if inspect.isawaitable(res):
-                        tg.create_task(asyncio.wait_for(asyncio.shield(res), None))
+                        tg.create_task(_async_run_cleanup(res))
         except Exception:
             _LOGGER.exception(EXCEPTION_MESSAGE_ASYNC_CLEANUP)
 

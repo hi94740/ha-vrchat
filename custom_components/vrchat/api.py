@@ -1,13 +1,12 @@
 """VRChat API."""
 
-from functools import cache, cached_property, wraps
-from http.cookiejar import Cookie
 import json
+from functools import cached_property, wraps
+from http.cookiejar import Cookie
 
 import vrchatapi
-from vrchatapi.websocket import VRChatWebSocket
-
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
+from vrchatapi.websocket import VRChatWebSocket
 
 from .api_data_types import CurrentUser, User, World
 from .const import (
@@ -160,7 +159,7 @@ def make_cookie(name: str, value: str):
 
 def set_cookie(api: vrchatapi.ApiClient, name: str, value: str | None = None):
     """Set a single cookie to VRChat API client."""
-    if value is not None:
+    if value:
         api.rest_client.cookie_jar.set_cookie(make_cookie(name, value))
 
 
@@ -171,18 +170,16 @@ def set_cookie_dict(api: vrchatapi.ApiClient, cookie: VRChatAuthCookie | None = 
         set_cookie(api, CONF_COOKIE_2FA, cookie.get(CONF_COOKIE_2FA))
 
 
-dummy_cookie = make_cookie("", "")
-
-
 def get_cookie_dict(api: vrchatapi.ApiClient):
     """Get a cookie dict from VRChat API client."""
-    cookie_jar = api.rest_client.cookie_jar._cookies.get(VRCHAT_API_HOST, {}).get(  # noqa: SLF001
+    cookie_jar = api.rest_client.cookie_jar._cookies.get(VRCHAT_API_HOST, {}).get(
         "/", {}
     )
-    return VRChatAuthCookie(
-        auth=cookie_jar.get(CONF_COOKIE_AUTH, dummy_cookie).value,
-        twoFactorAuth=cookie_jar.get(CONF_COOKIE_2FA, dummy_cookie).value,
-    )
+    return {
+        name: cookie.value
+        for name in (CONF_COOKIE_AUTH, CONF_COOKIE_2FA)
+        if (cookie := cookie_jar.get(name)) is not None and cookie.value
+    }
 
 
 def wrap_api_object[T](obj: T) -> T:
@@ -194,19 +191,18 @@ class _ApiWrapper:
     def __init__(self, obj):
         self._obj = obj
 
-    @cache
     def __getattr__(self, name):
         # Retrieve the attribute from the original object
         attr = getattr(self._obj, name)
 
         # If it's a function/method, wrap it to return the raw JSON response
-        if callable(attr):
+        raw_data_method = getattr(self._obj, f"{name}_with_http_info", None)
+
+        if callable(attr) and callable(raw_data_method):
 
             @wraps(attr)
             async def async_func(*args, **kwargs):
-                api_response = await getattr(self._obj, f"{name}_with_http_info")(
-                    *args, **kwargs
-                )
+                api_response = await raw_data_method(*args, **kwargs)
                 return json.loads(api_response.raw_data)
 
             return async_func

@@ -9,8 +9,8 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import VRChatUserState
 from .coordinator import VRChatConfigEntry, VRChatUserDataEntity
+from .utils import is_user_in_game
 
 
 async def async_setup_entry(
@@ -43,15 +43,12 @@ class VRChatUserIsInGameBinarySensor(VRChatUserDataBinarySensorEntity):
     @classmethod
     def get_state_from_user_data(cls, user_data, key=None):
         """Calculate user in game online state."""
-        location = (
-            (key and super().get_state_from_user_data(user_data, key))
-            or super().get_state_from_user_data(user_data, "location")
-            or super().get_state_from_user_data(user_data, "world")
-            or super().get_state_from_user_data(user_data, "instance")
-        )
+        if key is None:
+            return is_user_in_game(user_data)
+        location = super().get_state_from_user_data(user_data, key)
         if location is None:
             return None
-        return VRChatUserState.OFFLINE not in location and location != ""
+        return location not in {"offline", "offline:offline"}
 
     @property
     def icon(self):
