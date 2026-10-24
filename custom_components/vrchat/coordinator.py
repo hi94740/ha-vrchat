@@ -1,15 +1,14 @@
-"""Data update coordinator for the VRChat integration."""
+"""Adapt the VRChat high-level account to Home Assistant entities and devices."""
+
+from __future__ import annotations
 
 import asyncio
 import json
 import logging
-import math
-from collections.abc import Callable, Coroutine
 from functools import cached_property
 from typing import Any, Final
 
 import vrchatapi
-import vrchatapi.exceptions
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import (
@@ -21,503 +20,400 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from vrchatapi.websocket import VRChatWebSocket, VRChatWebSocketError
+from vrchatapi.exceptions import UnauthorizedException
+from vrchatapi.highlevel import (
+    AccountIdMismatch,
+    TwoFactorAuthChallenge,
+    TwoFactorAuthRequired,
+    VRChatAccount,
+    VRChatAPI,
+    VRChatUser,
+    VRChatWorldData,
+)
+from vrchatapi.highlevel.presence import process_vrchat_string
+from vrchatapi.highlevel.types import CurrentUser, HighLevelUserData, User
+from vrchatapi.websocket import VRChatEvent, VRChatWebSocketError
 
-from .api import VRChatAPI
-from .api_data_types import User, WebsocketUserEvent
 from .const import (
     CONF_2FA_CODE_ENTITY,
     DOMAIN,
     RESTART_DUE_TO_AUTH_ERROR_BACKOFFS,
     RETRY_DELAY_SECOND,
+    USER_AGENT,
     VRCHAT_USER_PAGE_BASE_URL,
     WEBSOCKET_INACTIVE_TIMEOUT_SECOND,
-    VRChatUserState,
-    VRChatWebsocketEventType,
 )
 from .store import InitialCurrentUserData, get_vrchat_auth_cookie_store
-from .utils import (
-    VRCHAT_SPECIAL_LOCATION_STRINGS,
-    AsyncCleanups,
-    parse_vrchat_location_string,
-    process_vrchat_string,
-)
-from .world import VRChatWorldData
 
-VRCHAT_WEBSOCKET_EVENT_TYPES_WITH_STRING_CONTENT = {
-    "see-notification",
-    "hide-notification",
-}
-
+_LOGGER = logging.getLogger(__name__)
 EXCEPTION_MESSAGE_VRCHAT_WEBSOCKET_EVENT: Final = (
     "Error handling VRChat websocket message."
 )
-
-_LOGGER = logging.getLogger(__name__)
-
 type VRChatConfigEntry = ConfigEntry[VRChatAccountDataCoordinator]
 
 
-class VRChatAccountDataCoordinator(AsyncCleanups):
-    """Data update coordinator for VRChat account."""
+class VRChatAccountDataCoordinator:
+    """Own the HA lifecycle and translate high-level account notifications."""
 
-    def __init__(
-        self,
-        hass: HomeAssistant,
-        entry: VRChatConfigEntry,
-    ):
-        """Initialization."""
-
+    def __init__(self, hass: HomeAssistant, entry: VRChatConfigEntry) -> None:
         self.hass = hass
-        self.device_registry = dr.async_get(hass)
         self.config_entry = entry
-        self.cookie_store = get_vrchat_auth_cookie_store(self.hass, entry.unique_id)
-
+        self.device_registry = dr.async_get(hass)
+        assert entry.unique_id is not None
+        self.cookie_store = get_vrchat_auth_cookie_store(hass, entry.unique_id)
+        self.client: VRChatAccount | None = None
         self.users: dict[str, VRChatUserDataCoordinator] = {}
-
-        self.ws: VRChatWebSocket | None = None
-        self.ws_handler_task: asyncio.Task | None = None
-
-        self._available = False
-
-        self.auto_restart = True
-        self.restart_due_to_auth_error_count = 0
-
         self.add_entities_callback_map: dict[str, AddConfigEntryEntitiesCallback] = {}
+        self.auto_restart = True
+        self._auth_task: asyncio.Task[None] | None = None
 
-        self.starting_task = self.create_task(self.__async_init__())
-        self.add_to_cleanups(self._cancel_starting_task)
+    @property
+    def api(self) -> VRChatAPI:
+        """Return the current high-level API object."""
+        assert self.client is not None
+        return self.client.api
 
-    def _cancel_starting_task(self) -> None:
-        """Cancel the current startup or restart task."""
-        self.starting_task.cancel()
+    @property
+    def available(self) -> bool:
+        """Return the account connection state."""
+        return self.client is not None and self.client.available
 
-    async def __async_init__(self):
-        """Async part of initialization."""
-
-        try:
-            self.api = VRChatAPI(
-                self.config_entry.data,
-                await self.cookie_store.async_load(),
-            )
-            self.add_to_cleanups(self.api.close)
-
-            if self.config_entry.unique_id in InitialCurrentUserData:
-                self.current_user_data = InitialCurrentUserData.pop(
-                    self.config_entry.unique_id
-                )
-            else:
-                await self.authenticate()
-
-            await self.ws_connect()
-
-            await self.fetch_users()
-
-        except ConfigEntryAuthFailed:
-            raise
-        except ConfigEntryNotReady:
-            raise
-        except ConfigEntryError:
-            raise
-        except Exception as e:
-            _LOGGER.exception("Unknown setup error")
-            raise VRChatAccountSetupFailed(self.config_entry) from e
-
-    def create_task[T](
-        self,
-        task: Coroutine[Any, Any, T],
-        name: str | None = None,
-        eager_start: bool = True,
-    ):
-        """Create task."""
-        return self.config_entry.async_create_task(self.hass, task, name, eager_start)
-
-    async def use_api[T](self, callback: Callable[[VRChatAPI], Coroutine[Any, Any, T]]):
-        """Use the API in a safe way.
-
-        Get a fresh copy of the API in the callback.
-        The callback will be called a second time after reauthentication if an authentication error happened in the first try.
-        """
-        api = self.api.copy()
-        try:
-            return await callback(api)
-        except vrchatapi.exceptions.UnauthorizedException:
-            pass
-        finally:
-            await api.close()
-
-        await self.restart()
-        return await callback(self.api)
+    @property
+    def current_user_data(self) -> CurrentUser:
+        """Return the current account snapshot."""
+        if self.client is not None:
+            return self.client.current_user_data
+        assert self.config_entry.unique_id is not None
+        return InitialCurrentUserData[self.config_entry.unique_id]
 
     @cached_property
-    def current_user(self):
-        """Current user data coordinator."""
+    def current_user(self) -> VRChatUserDataCoordinator:
+        """Return the signed-in user's HA adapter."""
+        assert self.config_entry.unique_id is not None
         return self.users[self.config_entry.unique_id]
 
-    @cached_property
-    def username(self):
-        """Username of current user."""
+    @property
+    def username(self) -> str:
+        """Return the signed-in user's name."""
         return self.current_user_data["username"]
 
     @property
-    def available(self):
-        """Available."""
-        return self._available
-
-    @available.setter
-    def available(self, new_value: bool):
-        if self._available == new_value:
-            return
-        self._available = new_value
-        if new_value:
-            _LOGGER.info("Account %s is available.", self.username)
-        else:
-            _LOGGER.warning("Account %s is unavailable", self.username)
-        for user in self.users.values():
-            for entity in user.added_entity_map.values():
-                entity.async_schedule_update_ha_state(force_refresh=new_value)
-
-    def setup_entities(
-        self, platform: str, add_entities: AddConfigEntryEntitiesCallback
-    ):
-        """Setup entities."""
-        self.add_entities_callback_map[platform] = add_entities
-        for user in self.users.values():
-            user.setup_entities(platform)
-
-    @cached_property
-    def code_entity_id(self):
-        """2FA code entity ID."""
+    def code_entity_id(self) -> str | None:
+        """Return the configured automatic TOTP entity ID."""
         return self.config_entry.data.get(CONF_2FA_CODE_ENTITY)
 
     @property
     def code_entity(self):
-        """2FA code entity."""
+        """Return the configured automatic TOTP entity."""
         return (
             self.hass.states.get(self.code_entity_id)
             if self.code_entity_id is not None
             else None
         )
 
-    async def authenticate(self):
-        """Authenticate and fetch current user."""
+    async def _save_cookie(self, api: VRChatAPI) -> None:
+        await self.cookie_store.async_save(api.cookie)
+
+    async def _authenticate_api(self, api: VRChatAPI) -> CurrentUser:
         try:
-            current_user_data = await self.api.get_current_user()
-        except vrchatapi.exceptions.UnauthorizedException as e:
+            return await api.get_current_user()
+        except TwoFactorAuthRequired as error:
             if (
-                "2 Factor Authentication" in e.reason
-                and "Email 2 Factor Authentication" not in e.reason
-                and (code_entity := self.code_entity) is not None
+                error.challenge is not TwoFactorAuthChallenge.TOTP
+                or (code_entity := self.code_entity) is None
             ):
-                try:
-                    await self.api.verify2_fa(code_entity.state)
-                    current_user_data = await self.api.get_current_user()
-                except vrchatapi.exceptions.UnauthorizedException as e1:
+                raise
+            try:
+                await api.verify2_fa(code_entity.state)
+            except vrchatapi.exceptions.ApiException as auth_error:
+                if auth_error.status in (400, 401):
                     raise VRChatAccountAuthFailed(
-                        config_entry=self.config_entry,
+                        self.config_entry,
                         translation_key="auto_2fa_auth_failed",
                         translation_placeholders={
-                            "2fa_code_entity": self.code_entity_id,
+                            "2fa_code_entity": self.code_entity_id or ""
                         },
-                    ) from e1
-                except Exception as e1:
-                    raise VRChatAccountSetupFailed(self.config_entry) from e1
-            else:
-                raise VRChatAccountAuthFailed(self.config_entry) from e
-        except Exception as e:
-            raise VRChatAccountSetupFailed(self.config_entry) from e
-        if current_user_data["id"] != self.config_entry.unique_id:
+                    ) from auth_error
+                raise
+            return await api.get_current_user()
+
+    def _new_client(self, api: VRChatAPI, *, notify: bool = True) -> VRChatAccount:
+        assert self.config_entry.unique_id is not None
+        return VRChatAccount(
+            api,
+            self.config_entry.unique_id,
+            on_user=self._user_updated if notify else None,
+            on_remove=self._user_removed if notify else None,
+            on_event=self._pipeline_event,
+            on_available=self._availability_updated if notify else None,
+            on_auth_error=self._auth_error,
+            on_authenticated=self._save_cookie,
+            retry_delay=RETRY_DELAY_SECOND,
+            inactive_timeout=WEBSOCKET_INACTIVE_TIMEOUT_SECOND,
+        )
+
+    async def async_start(self) -> None:
+        """Authenticate and start the SDK account."""
+        assert self.config_entry.unique_id is not None
+        api = VRChatAPI(
+            self.config_entry.data,
+            await self.cookie_store.async_load(),
+            user_agent=USER_AGENT,
+        )
+        self.client = self._new_client(api)
+        initial = InitialCurrentUserData.pop(self.config_entry.unique_id, None)
+        try:
+            if initial is None:
+                initial = await self._authenticate_api(api)
+            await self.client.start(initial)
+        except (ConfigEntryAuthFailed, ConfigEntryNotReady, ConfigEntryError):
+            await self.client.close()
+            raise
+        except UnauthorizedException as error:
+            await self.client.close()
+            raise VRChatAccountAuthFailed(self.config_entry) from error
+        except AccountIdMismatch as error:
+            await self.client.close()
             raise ConfigEntryError(
-                f"User ID does not match the ID of this config entry. Please reconfigure and make sure the account is correct or add a new entry instead.\nExpected ID: {self.config_entry.unique_id}\nGot ID: {current_user_data['id']}",
                 translation_domain=DOMAIN,
                 translation_key="unique_id_mismatch",
                 translation_placeholders={
                     "config_entry_title": self.config_entry.title,
-                    "expected_id": self.config_entry.unique_id,
-                    "got_id": current_user_data["id"],
+                    "expected_id": error.expected,
+                    "got_id": error.actual,
                 },
-            )
-        self.current_user_data = current_user_data
-        await self.cookie_store.async_save(self.api.cookie)
+            ) from error
+        except Exception as error:
+            await self.client.close()
+            _LOGGER.exception("Unknown setup error")
+            raise VRChatAccountSetupFailed(self.config_entry) from error
 
-    async def fetch_users(self):
-        """Fetch full list of users."""
-        friend_ids = self.current_user_data["friends"]
-        async with asyncio.TaskGroup() as tg:
-            online_friends_task = tg.create_task(self._get_friends(False))
-            offline_friends_task = tg.create_task(self._get_friends(True))
-            for i in list(self.users):
-                if not (i == self.current_user_data["id"] or i in friend_ids):
-                    tg.create_task(self.users[i].close())
-        self.set_user(self.current_user_data)
-        offline_friends = offline_friends_task.result()
-        online_friends = online_friends_task.result()
-        for f in offline_friends:
-            self.set_user(f)
-        for f in online_friends:
-            self.set_user(f)
-        fetched_friend_ids = [f["id"] for f in [*offline_friends, *online_friends]]
-        async with asyncio.TaskGroup() as tg:
-            for i in friend_ids:
-                if i not in fetched_friend_ids:
-                    tg.create_task(self._fetch_and_set_user(i))
-
-    async def _fetch_and_set_user(self, user_id: str) -> None:
-        """Fetch a user and add it to the coordinator."""
-        self.set_user(await self.api.get_user(user_id))
-
-    async def _get_friends(self, offline: bool) -> list[User]:
-        friend_ids: list[str] = (
-            self.current_user_data["offlineFriends"]
-            if offline
-            else self.current_user_data["onlineFriends"]
-        )
-        if len(friend_ids) <= 0:
-            return []
-        page_size = 100
-        page_count = math.ceil(len(friend_ids) / page_size)
-        tasks: list[asyncio.Task[list[User]]] = []
-        async with asyncio.TaskGroup() as tg:
-            tasks.extend(
-                tg.create_task(
-                    self.api.get_friends(
-                        offset=i * page_size, n=page_size, offline=offline
-                    )
-                )
-                for i in range(page_count)
-            )
-        return [friend for task in tasks for friend in task.result()]
-
-    def set_user(self, data: User, overwrite=True):
-        """Set a user data dict to users dict."""
-        user_id = data["id"]
-        if user_id in self.users:
-            user = self.users[user_id]
-            if overwrite:
-                user.data = data
+    def _user_updated(self, data: VRChatUser, world_update: bool) -> None:
+        user = self.users.get(data.id)
+        if user is None:
+            user = self.users[data.id] = VRChatUserDataCoordinator(self, data)
         else:
-            user = VRChatUserDataCoordinator(self, data)
-            self.users[user_id] = user
-            user.setup_entities()
-        return user
+            user.user = data
+        user.setup_entities()
+        user.async_update_entities(force_refresh=True, world_update=world_update)
+        if (device := user.device_entry) is not None:
+            self.device_registry.async_update_device(
+                device.id,
+                name=data.data.get("displayName"),
+            )
 
-    async def ensure_user(self, user_id: str):
-        """Fetch user if not exist. If exist, do nothing."""
-        if user_id in self.users:
-            return self.users[user_id]
-        return self.set_user(await self.api.get_user(user_id), False)
+    def _user_removed(self, user_id: str) -> None:
+        if (user := self.users.pop(user_id, None)) is not None and (
+            device := user.device_entry
+        ) is not None:
+            self.device_registry.async_remove_device(device.id)
 
-    async def ws_connect(self):
-        """Connect to websocket API."""
-        old_ws = self.ws
-        old_ws_handler_task = self.ws_handler_task
-        self.ws = await self.api.ws_connect()
-        self.ws.on_error(self._ws_error_handler)
-        self.available = True
-        self.ws_handler_task = asyncio.create_task(self.ws_handler())
-        self.ws_handler_task.add_done_callback(self.ws_handler_done(self.ws))
-        self.add_to_cleanups(self.ws.close)
-        self._track_ws_handler_task(self.ws_handler_task)
-        if old_ws is not None:
-            self.create_task(old_ws.close())
-            self.remove_from_cleanups(old_ws.close)
-        if old_ws_handler_task is not None:
-            self._untrack_ws_handler_task(old_ws_handler_task)
-            old_ws_handler_task.cancel()
+    def _availability_updated(self, available: bool) -> None:
+        for user in self.users.values():
+            user.async_update_entities(force_refresh=available)
 
-    async def ws_handler(self):
-        """Handle websocket messages."""
-        try:
-            async with asyncio.timeout(WEBSOCKET_INACTIVE_TIMEOUT_SECOND) as timeout:
-                async for event in self.ws:
-                    timeout.reschedule(
-                        asyncio.get_running_loop().time()
-                        + WEBSOCKET_INACTIVE_TIMEOUT_SECOND
-                    )
-                    try:
-                        self._handle_ws_message(json.loads(event.raw))
-                    except Exception:
-                        _LOGGER.exception(EXCEPTION_MESSAGE_VRCHAT_WEBSOCKET_EVENT)
-        except TimeoutError:
-            # Keep receiving updates until the reconnecting handler replaces this one.
-            # Do not add a callback here; it would schedule a duplicate reconnect.
-            self.ws_handler_task = self.create_task(self.ws_handler())
-            self._track_ws_handler_task(self.ws_handler_task)
-            raise
+    def _auth_error(self, error: Exception) -> None:
+        _LOGGER.error("VRChat authentication expired: %s", error)
+        if self.auto_restart and (self._auth_task is None or self._auth_task.done()):
+            self._auth_task = self.hass.async_create_task(self._reauthenticate())
 
-    def _handle_ws_message(self, data: dict[str, Any]) -> None:
-        """Handle a single websocket message."""
-        data["account_id"] = self.config_entry.unique_id
-        data["config_entry_id"] = self.config_entry.entry_id
-        try:
-            if "type" in data:
-                event_type = data["type"]
-                if (
-                    "content" in data
-                    and event_type
-                    not in VRCHAT_WEBSOCKET_EVENT_TYPES_WITH_STRING_CONTENT
-                ):
-                    try:
-                        content: dict[str, Any] = json.loads(data["content"])
-                        data["content"] = content
-                        if "userId" in content:
-                            user_id: str = content["userId"]
-                            if user_id in self.users:
-                                user = self.users[user_id]
-                                data["old_user"] = user.data
-                                if (device_entry := user.device_entry) is not None:
-                                    data["device_id"] = device_entry.id
-                                user.handle_event(data)
-                            elif event_type != VRChatWebsocketEventType.FRIEND_DELETE:
-                                self.create_task(
-                                    self._async_handle_new_user_event(user_id, data)
-                                )
-                        if isinstance((world := content.get("world")), dict) and (
-                            (world_id := process_vrchat_string(world.get("id")))
-                            is not None
-                        ):
-                            VRChatWorldData.get(world_id, world)
-                        if (
-                            (
-                                world_id := parse_vrchat_location_string(
-                                    content.get("travelingToLocation")
-                                )[0]
-                            )
-                            is not None
-                            and world_id not in VRCHAT_SPECIAL_LOCATION_STRINGS
-                        ):
-                            self.create_task(VRChatWorldData.get(world_id).get_data())
-                            content["travelingToWorldId"] = world_id
-                    except Exception:
-                        _LOGGER.exception(EXCEPTION_MESSAGE_VRCHAT_WEBSOCKET_EVENT)
-            else:
-                data["type"] = "error" if "err" in data else "unknown"
-                _LOGGER.error("%s", data)
-        finally:
-            self.hass.bus.async_fire(DOMAIN + "_event", data)
-
-    async def _async_handle_new_user_event(
-        self, user_id: str, data: WebsocketUserEvent
-    ) -> None:
-        """Fetch initial user data before applying the complete event."""
-        user = await self.ensure_user(user_id)
-        await user.async_handle_event(data)
-
-    async def _ws_error_handler(self, exc: Exception) -> None:
-        """Handle websocket errors."""
-        if isinstance(exc, VRChatWebSocketError) and exc.raw is not None:
-            try:
-                data: dict[str, Any] = json.loads(exc.raw)
-            except ValueError:
+    async def _reauthenticate(self) -> None:
+        old_client = self.client
+        if old_client is None:
+            return
+        for delay in RESTART_DUE_TO_AUTH_ERROR_BACKOFFS:
+            if self.code_entity is None:
+                break
+            if delay:
+                await asyncio.sleep(delay)
+            if not self.auto_restart:
                 return
+            api = old_client.api.copy()
+            api.clear_cookie()
+            replacement = self._new_client(api, notify=False)
             try:
-                self._handle_ws_message(data)
-            except Exception:
-                _LOGGER.exception(EXCEPTION_MESSAGE_VRCHAT_WEBSOCKET_EVENT)
-        else:
-            _LOGGER.error(
-                EXCEPTION_MESSAGE_VRCHAT_WEBSOCKET_EVENT,
-                exc_info=(type(exc), exc, exc.__traceback__),
-            )
-
-    def ws_handler_done(self, ws):
-        """On websocket message handler done."""
-
-        def callback(task: asyncio.Task):
-            not_timeout = True
-            should_restart = True
-            try:
-                task.result()
-            except TimeoutError:
-                not_timeout = False
+                initial = await self._authenticate_api(api)
+                await replacement.start(initial)
             except asyncio.CancelledError:
-                should_restart = False
-            finally:
-                if should_restart and self.ws is ws:
-                    if not_timeout:
-                        self.available = False
-                    if self.auto_restart:
-                        self.restart()
+                await replacement.close()
+                raise
+            except UnauthorizedException:
+                await replacement.close()
+                continue
+            except Exception:
+                _LOGGER.exception("VRChat account recovery failed")
+                await replacement.close()
+                continue
+            replacement.on_user = self._user_updated
+            replacement.on_remove = self._user_removed
+            replacement.on_available = self._availability_updated
+            self.client = replacement
+            for user_id in tuple(self.users):
+                if user_id not in replacement.users:
+                    self._user_removed(user_id)
+            for user in replacement.users.values():
+                self._user_updated(user, False)
+            self._availability_updated(replacement.available)
+            old_client.on_user = None
+            old_client.on_remove = None
+            old_client.on_event = None
+            old_client.on_available = None
+            old_client.on_auth_error = None
+            close_task = asyncio.create_task(old_client.close())
+            try:
+                await asyncio.shield(close_task)
+            except asyncio.CancelledError:
+                await close_task
+                raise
+            except Exception:
+                _LOGGER.exception("Failed to close the previous VRChat account")
+            return
+        self.config_entry.async_start_reauth(self.hass)
 
-        return callback
-
-    def _track_ws_handler_task(self, task: asyncio.Task) -> None:
-        """Track a websocket handler task for integration cleanup."""
-        self.add_to_cleanups(task.cancel)
-        task.add_done_callback(self._untrack_ws_handler_task)
-
-    def _untrack_ws_handler_task(self, task: asyncio.Task) -> None:
-        """Remove a completed websocket handler task from integration cleanup."""
-        self.remove_from_cleanups(task.cancel)
-
-    def restart(self, delay=0):
-        """Reauthenticate and start connection."""
-        _LOGGER.warning(
-            "Restart scheduled for account %s in %s seconds.",
-            self.username,
-            delay,
-        )
-        if self.starting_task is not asyncio.current_task():
-            self.starting_task.cancel()
-        self.starting_task = self.create_task(self._restart(delay))
-        return self.starting_task
-
-    async def _restart(self, delay):
-        old_api = self.api
-        self.api = old_api.copy()
-        self.add_to_cleanups(self.api.close)
-        if delay > 0:
-            await asyncio.sleep(delay)
+    def _pipeline_event(
+        self,
+        event: VRChatEvent | VRChatWebSocketError,
+        old_user: HighLevelUserData | None,
+    ) -> None:
+        """Forward Pipeline events using the existing HA event contract."""
         try:
-            async with asyncio.timeout(RETRY_DELAY_SECOND):
-                await self.authenticate()
-                self.restart_due_to_auth_error_count = 0
-                await self.ws_connect()
-                await self.fetch_users()
-        except ConfigEntryAuthFailed:
-            if (
-                self.code_entity is not None
-                and self.restart_due_to_auth_error_count
-                < len(RESTART_DUE_TO_AUTH_ERROR_BACKOFFS)
-            ):
-                self.api.clear_cookie()
-                self.restart(
-                    RESTART_DUE_TO_AUTH_ERROR_BACKOFFS[
-                        self.restart_due_to_auth_error_count
-                    ]
-                )
-                self.restart_due_to_auth_error_count = (
-                    self.restart_due_to_auth_error_count + 1
-                )
+            raw = event.raw
+            data = json.loads(raw) if raw else {}
+            if not isinstance(data, dict):
+                data = {}
+            if isinstance(event, VRChatWebSocketError):
+                data.setdefault("type", "error")
             else:
-                self.config_entry.async_start_reauth(self.hass)
-        except ConfigEntryError:
-            raise
-        except TimeoutError:
-            if self.auto_restart:
-                self.restart()
-            raise
+                data["type"] = event.type or "unknown"
+                if event.content is not None or "content" in data:
+                    data["content"] = event.content
+            data["account_id"] = self.config_entry.unique_id
+            data["config_entry_id"] = self.config_entry.entry_id
+            content = data.get("content")
+            if (
+                isinstance(content, dict)
+                and (user_id := content.get("userId"))
+                and old_user is not None
+            ):
+                data["old_user"] = {
+                    **old_user,
+                    "friend_of": self.config_entry.unique_id,
+                }
+                if (user := self.users.get(user_id)) is not None and (
+                    device := user.device_entry
+                ) is not None:
+                    data["device_id"] = device.id
+            self.hass.bus.async_fire(f"{DOMAIN}_event", data)
         except Exception:
-            if self.auto_restart:
-                self.restart(RETRY_DELAY_SECOND)
-            raise
-        finally:
-            self.remove_from_cleanups(old_api.close)
-            await old_api.close()
+            _LOGGER.exception(EXCEPTION_MESSAGE_VRCHAT_WEBSOCKET_EVENT)
+
+    def setup_entities(
+        self, platform: str, add_entities: AddConfigEntryEntitiesCallback
+    ) -> None:
+        """Register a platform and create entities for existing users."""
+        self.add_entities_callback_map[platform] = add_entities
+        for user in self.users.values():
+            user.setup_entities(platform)
 
     async def close(self) -> None:
-        """Close."""
+        """Stop account and background work."""
         self.auto_restart = False
-        self._cancel_starting_task()
-        self.remove_from_cleanups(self._cancel_starting_task)
-        await super().close()
+        if self._auth_task is not None:
+            self._auth_task.cancel()
+            await asyncio.gather(self._auth_task, return_exceptions=True)
+        if self.client is not None:
+            await self.client.close()
+
+
+class VRChatUserDataCoordinator:
+    """Keep the entity layer independent from the SDK user object."""
+
+    def __init__(self, account: VRChatAccountDataCoordinator, user: VRChatUser) -> None:
+        self.added_entity_map: dict[
+            type[VRChatUserDataEntity], VRChatUserDataEntity
+        ] = {}
+        self.account = account
+        self.user = user
+
+    @property
+    def data(self) -> User:
+        """Return user data with the integration's account link."""
+        return {**self.user.data, "friend_of": self.account.config_entry.unique_id}
+
+    @property
+    def world(self) -> VRChatWorldData | None:
+        """Return the user's current world metadata."""
+        return self.user.world
+
+    @property
+    def destination_world(self) -> VRChatWorldData | None:
+        """Return the user's travel destination metadata."""
+        return self.user.destination_world
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        """Return device information."""
+        user_id = self.data["id"]
+        return DeviceInfo(
+            identifiers={(DOMAIN, f"{self.account.config_entry.unique_id}:{user_id}")},
+            name=self.data.get("displayName"),
+            configuration_url=VRCHAT_USER_PAGE_BASE_URL + user_id,
+        )
+
+    @property
+    def device_entry(self):
+        """Return the device representing this user."""
+        identifier = next(iter(self.device_info["identifiers"]))
+        registry = self.account.device_registry
+        if hasattr(registry, "async_get_device_by_identifier"):
+            return registry.async_get_device_by_identifier(
+                identifier, self.account.config_entry.entry_id
+            )
+        return registry.async_get_device({identifier})
+
+    @cached_property
+    def is_current_user(self) -> bool:
+        """Return whether this is the configured account."""
+        return self.data["id"] == self.account.current_user_data["id"]
+
+    @cached_property
+    def is_not_current_user(self) -> bool:
+        """Return whether this is a friend device."""
+        return not self.is_current_user
+
+    async def update_user(self, data: vrchatapi.UpdateUserRequest) -> None:
+        """Update the user through the SDK account."""
+        await self.user.update_user(data)
+
+    def async_update_entities(
+        self, *, force_refresh: bool, world_update: bool = False
+    ) -> None:
+        """Schedule entities affected by user or world data changes."""
+        self.setup_entities()
+        for entity in self.added_entity_map.values():
+            if not world_update or entity.subscribe_to_world_update:
+                entity.async_schedule_update_ha_state(force_refresh=force_refresh)
+
+    def setup_entities(self, platform: str | None = None) -> None:
+        """Set up all entities, or the selected platform."""
+        platforms = self.account.add_entities_callback_map
+        for selected in platforms if platform is None else (platform,):
+            if selected not in platforms:
+                continue
+            add_entities = platforms[selected]
+            for entity_cls in vrchat_user_data_entity_classes_map[selected]:
+                if entity_cls not in self.added_entity_map and entity_cls.should_add(
+                    self
+                ):
+                    entity = entity_cls(self)
+                    self.added_entity_map[entity_cls] = entity
+                    add_entities([entity], update_before_add=True)
 
 
 class VRChatAccountSetupFailed(ConfigEntryNotReady):
     """VRChat account setup failed error."""
 
-    def __init__(self, config_entry: VRChatConfigEntry):
-        """Fill in info."""
+    def __init__(self, config_entry: VRChatConfigEntry) -> None:
         super().__init__(
             translation_domain=DOMAIN,
             translation_key="setup_failed",
@@ -533,8 +429,7 @@ class VRChatAccountAuthFailed(ConfigEntryAuthFailed):
         config_entry: VRChatConfigEntry,
         translation_key: str = "auth_failed",
         translation_placeholders: dict[str, str] | None = None,
-    ):
-        """Fill in info."""
+    ) -> None:
         super().__init__(
             translation_domain=DOMAIN,
             translation_key=translation_key,
@@ -543,235 +438,6 @@ class VRChatAccountAuthFailed(ConfigEntryAuthFailed):
                 **(translation_placeholders or {}),
             },
         )
-
-
-class VRChatUserDataCoordinator(AsyncCleanups):
-    """Data update coordinator for VRChat user."""
-
-    def __init__(self, account: VRChatAccountDataCoordinator, data: User):
-        """Initialization."""
-
-        self.added_entity_map: dict[
-            type[VRChatUserDataEntity], VRChatUserDataEntity
-        ] = {}
-
-        self.world: VRChatWorldData | None = None
-
-        self.account = account
-        self.data = data
-
-        account.add_to_cleanups(self.close)
-
-    @property
-    def data(self):
-        """VRChat user data."""
-        return self._data
-
-    @data.setter
-    def data(self, new_data: User):
-        try:
-            new_data["friend_of"] = self.account.current_user_data["id"]
-            presence = new_data.get("presence", {})
-            world_id = process_vrchat_string(presence.get("world"))
-            instance_id = process_vrchat_string(presence.get("instance"))
-            if (location := process_vrchat_string(new_data.get("location"))) is None:
-                location = (
-                    process_vrchat_string(presence.get("location"))
-                    or world_id
-                    or instance_id
-                    or VRChatUserState.OFFLINE
-                )
-                new_data["location"] = location
-            if "worldId" not in new_data or "instanceId" not in new_data:
-                parsed_world_id, parsed_instance_id = parse_vrchat_location_string(
-                    location
-                )
-                new_data.setdefault("worldId", parsed_world_id or world_id)
-                new_data.setdefault("instanceId", parsed_instance_id or instance_id)
-            world_id = new_data["worldId"]
-            if (not hasattr(self, "_data")) or self._data.get("worldId") != world_id:
-                if (world := self.world) is not None:
-                    world.unsubscribe(
-                        self.async_schedule_update_ha_state_of_world_entities
-                    )
-                if (not world_id) or world_id in VRCHAT_SPECIAL_LOCATION_STRINGS:
-                    self.world = None
-                else:
-                    world = VRChatWorldData.get(world_id)
-                    world.subscribe(
-                        self.async_schedule_update_ha_state_of_world_entities
-                    )
-                    self.account.create_task(world.get_data())
-                    self.world = world
-        except Exception:
-            _LOGGER.exception("Error processing user data.")
-        finally:
-            self._data = new_data
-            self.setup_entities()
-            for entity in self.added_entity_map.values():
-                entity.async_schedule_update_ha_state(force_refresh=True)
-            if (device_entry := self.device_entry) is not None:
-                self.account.device_registry.async_update_device(
-                    device_entry.id,
-                    name=new_data.get("displayName"),
-                    model=new_data.get("bio"),
-                )
-
-    def async_schedule_update_ha_state_of_world_entities(self, *_, **__):
-        """Update entities that subscribe to world updates."""
-        self.setup_entities()
-        for entity in self.added_entity_map.values():
-            if entity.subscribe_to_world_update:
-                entity.async_schedule_update_ha_state(force_refresh=True)
-
-    @property
-    def destination_world(self):
-        """Destination world."""
-        if (traveling_to_world_id := self.data.get("travelingToWorldId")) is not None:
-            return VRChatWorldData.get(traveling_to_world_id)
-        return None
-
-    @property
-    def device_info(self):
-        """Device info."""
-        data_get = self.data.get
-        return self._calculate_device_info(data_get("displayName"), data_get("bio"))
-
-    def _calculate_device_info(self, name: str | None, bio: str | None) -> DeviceInfo:
-        user_id = self.data["id"]
-        return DeviceInfo(
-            identifiers={
-                (
-                    DOMAIN,
-                    f"{self.account.config_entry.unique_id}:{user_id}",
-                )
-            },
-            name=name,
-            model=bio,
-            configuration_url=VRCHAT_USER_PAGE_BASE_URL + user_id,
-        )
-
-    @property
-    def device_entry(self):
-        """Device entry that represents this user."""
-        identifier = next(iter(self.device_info["identifiers"]))
-        device_registry = self.account.device_registry
-        if hasattr(device_registry, "async_get_device_by_identifier"):
-            return device_registry.async_get_device_by_identifier(
-                identifier, self.account.config_entry.entry_id
-            )
-        return device_registry.async_get_device({identifier})
-
-    @cached_property
-    def is_current_user(self):
-        "Is current user."
-        return self.data["id"] == self.account.current_user_data["id"]
-
-    @cached_property
-    def is_not_current_user(self):
-        "Is not current user."
-        return not self.is_current_user
-
-    async def update_user(self, data: vrchatapi.UpdateUserRequest):
-        """Update user info."""
-        new_data = await self.account.use_api(
-            lambda api: api.update_user(self.data["id"], data)
-        )
-        old_data = self.data.copy()
-        presence = new_data.get("presence") or {}
-        if process_vrchat_string(new_data.get("location")) is not None or any(
-            process_vrchat_string(presence.get(key)) is not None
-            for key in ("location", "world", "instance")
-        ):
-            # Recalculate derived location fields when the response supplies presence.
-            for key in ("location", "worldId", "instanceId"):
-                old_data.pop(key, None)
-        self.data = {**old_data, **new_data}
-
-    def setup_entities(
-        self,
-        platform: str | None = None,
-    ):
-        """Setup entities of a specific platform. Or setup all platforms if None is specified. Do nothing if entity has already been setup."""
-        if platform is None:
-            for p in self.account.add_entities_callback_map:
-                self._setup_entities(p)
-        else:
-            self._setup_entities(platform)
-
-    def _setup_entities(
-        self,
-        platform: str,
-    ):
-        if platform not in self.account.add_entities_callback_map:
-            return
-        add_entities = self.account.add_entities_callback_map[platform]
-        for entity_cls in vrchat_user_data_entity_classes_map[platform]:
-            if entity_cls not in self.added_entity_map and entity_cls.should_add(self):
-                entity = entity_cls(self)
-                self.added_entity_map[entity_cls] = entity
-                add_entities([entity], update_before_add=True)
-
-    def handle_event(self, data: WebsocketUserEvent):
-        """Handle websocket event without awaiting on it."""
-        self.account.create_task(self.async_handle_event(data))
-
-    async def async_handle_event(self, data: WebsocketUserEvent):
-        """Handle websocket event."""
-
-        old_data = self.data
-        content = data.get("content")
-
-        if content is None or content.get("userId") != old_data["id"]:
-            return
-
-        event_type = data.get("type")
-
-        if (
-            event_type == VRChatWebsocketEventType.FRIEND_DELETE
-            and (device_entry := self.device_entry) is not None
-        ):
-            self.account.device_registry.async_remove_device(device_entry.id)
-            await self.close()
-            return
-        if event_type == VRChatWebsocketEventType.FRIEND_OFFLINE:
-            new_data = old_data.copy()
-            new_data["location"] = VRChatUserState.OFFLINE
-            new_data["worldId"] = VRChatUserState.OFFLINE
-            new_data["instanceId"] = VRChatUserState.OFFLINE
-            new_data["status"] = VRChatUserState.OFFLINE
-            new_data["statusDescription"] = ""
-            self.data = new_data
-            return
-        if (new_data := content.get("user")) is None:
-            return
-        if event_type == VRChatWebsocketEventType.USER_UPDATE:
-            self.data = {**old_data, **new_data}
-            return
-        extra_data = content.copy()
-        extra_data.pop("user", None)
-        extra_data.pop("userId", None)
-        extra_data.pop("world", None)
-        new_data.update(extra_data)
-        if "location" not in new_data:
-            if event_type == VRChatWebsocketEventType.FRIEND_ACTIVE:
-                new_data["location"] = VRChatUserState.OFFLINE
-                new_data["worldId"] = VRChatUserState.OFFLINE
-                new_data["instanceId"] = VRChatUserState.OFFLINE
-            else:
-                new_data["location"] = old_data.get("location") or old_data.get(
-                    "presence", {}
-                ).get("location")
-        self.data = new_data
-
-    async def close(self) -> None:
-        """Close."""
-        account = self.account
-        account.users.pop(self.data["id"], None)
-        account.remove_from_cleanups(self.close)
-        if (world := self.world) is not None:
-            world.unsubscribe(self.async_schedule_update_ha_state_of_world_entities)
-        await super().close()
 
 
 class VRChatUserDataEntity(Entity):

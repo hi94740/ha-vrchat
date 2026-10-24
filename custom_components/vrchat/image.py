@@ -43,14 +43,23 @@ class VRChatUserDataImageEntity(
     @property
     def image_last_updated(self):
         """The actual home assistant state."""
-        current_image_url = self.image_url
-        if current_image_url is None:
-            return None
-        if self._attr_image_url != current_image_url:
-            self._attr_image_last_updated = datetime.now(UTC)
-            self._attr_image_url = current_image_url
-            self._cached_image = None
+        self._update_image_url()
         return self._attr_image_last_updated
+
+    def _update_image_url(self) -> None:
+        """Invalidate cached bytes when the source URL changes."""
+        current_image_url = self.image_url
+        if self._attr_image_url != current_image_url:
+            self._attr_image_url = current_image_url
+            self._attr_image_last_updated = (
+                datetime.now(UTC) if current_image_url is not None else None
+            )
+            self._cached_image = None
+
+    async def async_image(self) -> bytes | None:
+        """Refresh the URL before serving a cached image."""
+        self._update_image_url()
+        return await super().async_image()
 
     @property
     def extra_state_attributes(self):
@@ -95,4 +104,4 @@ class VRChatUserCurrentAvatarImage(VRChatUserDataImageEntity):
         """Current avatar image thumbnail URL."""
         return self.get_state_from_user_data(
             self.user.data, "currentAvatarThumbnailImageUrl"
-        )
+        ) or self.get_state_from_user_data(self.user.data, "currentAvatarImageUrl")

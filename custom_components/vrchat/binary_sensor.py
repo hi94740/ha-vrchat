@@ -8,9 +8,9 @@ from homeassistant.components.binary_sensor import (
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from vrchatapi.highlevel.presence import is_user_in_game
 
 from .coordinator import VRChatConfigEntry, VRChatUserDataEntity
-from .utils import is_user_in_game
 
 
 async def async_setup_entry(

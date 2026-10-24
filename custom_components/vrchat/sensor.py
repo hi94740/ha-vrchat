@@ -8,6 +8,11 @@ from homeassistant.components.sensor import (
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from vrchatapi.highlevel.presence import (
+    VRCHAT_WORLD_ID_PREFIX,
+    VRChatSpecialLocationString,
+    process_vrchat_string,
+)
 
 from .binary_sensor import VRChatUserIsInGameBinarySensor
 from .const import (
@@ -18,7 +23,6 @@ from .const import (
     VRCHAT_USER_STATUS_INDICATOR_MAP_IN_GAME,
     VRCHAT_USER_STATUS_INDICATOR_MAP_NOT_IN_GAME,
     VRCHAT_USER_STATUS_OPTIONS,
-    VRChatSpecialLocationString,
     VRChatUserState,
 )
 from .coordinator import (
@@ -26,11 +30,6 @@ from .coordinator import (
     VRChatUserDataEntity,
     VRChatUserLocationEntityMixin,
 )
-from .utils import (
-    VRCHAT_WORLD_ID_PREFIX,
-    process_vrchat_string,
-)
-from .world import VRChatWorldData
 
 
 async def async_setup_entry(
@@ -107,11 +106,20 @@ class VRChatUserStateSensor(VRChatUserDataSensorEntity):
     @property
     def entity_picture(self):
         """Show user icon or avatar image."""
-        user_data_get = self.user.data.get
-        return process_vrchat_string(
-            user_data_get("userIcon")
-            or user_data_get("imageUrl")
-            or user_data_get("currentAvatarThumbnailImageUrl")
+        user_data = self.user.data
+        return next(
+            (
+                image
+                for key in (
+                    "iconUrl",
+                    "userIcon",
+                    "imageUrl",
+                    "currentAvatarThumbnailImageUrl",
+                    "currentAvatarImageUrl",
+                )
+                if (image := process_vrchat_string(user_data.get(key))) is not None
+            ),
+            None,
         )
 
     @classmethod
@@ -165,14 +173,10 @@ class VRChatUserLocationSensor(
         ]
         return [
             *special_options,
-            *sorted(
-                {
-                    data["name"]
-                    for world in VRChatWorldData.registry.values()
-                    if (data := world.data) is not None
-                    and data.get("name") is not None
-                    and data["name"] not in special_options
-                }
+            *(
+                name
+                for name in self.user.account.client.worlds.sorted_names
+                if name not in special_options
             ),
         ]
 
@@ -190,10 +194,15 @@ class VRChatUserLocationSensor(
             self._attr_native_value = VRChatSpecialLocationString.TRAVELING.value
         else:
             name = self.vrchat_user_world_data_get("name")
-            if name is None:
-                name = self.get_state_from_user_data(self.user.data, "worldId")
-            if name is not None and not name.startswith(VRCHAT_WORLD_ID_PREFIX):
-                self._attr_native_value = name
+            if name == "":
+                self._attr_native_value = self.get_state_from_user_data(
+                    self.user.data, "worldId"
+                )
+            else:
+                if name is None:
+                    name = self.get_state_from_user_data(self.user.data, "worldId")
+                if name is not None and not name.startswith(VRCHAT_WORLD_ID_PREFIX):
+                    self._attr_native_value = name
         return self._attr_native_value
 
     @property

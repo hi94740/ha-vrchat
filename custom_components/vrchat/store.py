@@ -4,8 +4,8 @@ from typing import TypedDict
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
+from vrchatapi.highlevel.types import CurrentUser
 
-from .api_data_types import CurrentUser
 from .const import DOMAIN
 
 VRChatConfigData = TypedDict(

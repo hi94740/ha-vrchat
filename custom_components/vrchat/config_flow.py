@@ -5,7 +5,6 @@ from typing import Any, Final
 
 import voluptuous as vol
 import vrchatapi.exceptions
-
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.const import CONF_OPTIONS, CONF_PASSWORD, CONF_USERNAME
 from homeassistant.data_entry_flow import section
@@ -18,9 +17,13 @@ from homeassistant.helpers.selector import (
     TextSelectorConfig,
     TextSelectorType,
 )
+from vrchatapi.highlevel import (
+    TwoFactorAuthChallenge,
+    TwoFactorAuthRequired,
+    VRChatAPI,
+)
+from vrchatapi.highlevel.types import CurrentUser
 
-from .api import VRChatAPI
-from .api_data_types import CurrentUser
 from .const import (
     CONF_2FA_CODE,
     CONF_2FA_CODE_ENTITY,
@@ -29,6 +32,7 @@ from .const import (
     CONF_EMAIL_2FA_CODE,
     CONF_PROXY,
     DOMAIN,
+    USER_AGENT,
 )
 from .coordinator import VRChatConfigEntry
 from .store import (
@@ -102,14 +106,14 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
             if CONF_OPTIONS in form_data:
                 config.update(form_data[CONF_OPTIONS])
 
-            await self.set_api(VRChatAPI(config))
+            await self.set_api(VRChatAPI(config, user_agent=USER_AGENT))
 
             try:
                 return await self.authenticate()
-            except vrchatapi.exceptions.UnauthorizedException as e:
-                if "Email 2 Factor Authentication" in e.reason:
+            except TwoFactorAuthRequired as error:
+                if error.challenge is TwoFactorAuthChallenge.EMAIL_OTP:
                     return await self.async_step_email_2fa()
-                if "2 Factor Authentication" in e.reason:
+                if error.challenge is TwoFactorAuthChallenge.TOTP:
                     if CONF_2FA_CODE_ENTITY not in config:
                         return await self.async_step_2fa()
                     try:
@@ -119,8 +123,8 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
                         return await self.authenticate()
                     except vrchatapi.exceptions.ApiException as e:
                         errors = {"base": e.reason}
-                else:
-                    errors = {"base": e.reason}
+            except vrchatapi.exceptions.UnauthorizedException as e:
+                errors = {"base": e.reason}
             except vrchatapi.exceptions.ApiException as e:
                 errors = {"base": e.reason}
 
@@ -244,7 +248,7 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
             options = form_data.get(CONF_OPTIONS, {})
             cookie = remove_options_from_dict(form_data)
 
-            await self.set_api(VRChatAPI(options, cookie))
+            await self.set_api(VRChatAPI(options, cookie, user_agent=USER_AGENT))
 
             try:
                 return await self.authenticate()

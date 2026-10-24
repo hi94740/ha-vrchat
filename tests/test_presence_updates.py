@@ -1,182 +1,325 @@
-"""Regression coverage for custom VRChat presence updates.
+"""Regression coverage for the custom integration's HA adapter."""
 
-Run with the Home Assistant development environment and the custom integration
-repository on PYTHONPATH.
-"""
+from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Coroutine, Iterator
-from unittest.mock import AsyncMock, MagicMock, patch
+from types import SimpleNamespace
+from typing import cast
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from vrchatapi import UpdateUserRequest
+from vrchatapi.highlevel import VRChatAccount, VRChatUser
+from vrchatapi.websocket import VRChatEvent
 
+from custom_components.vrchat import coordinator as coordinator_module
+from custom_components.vrchat.config_flow import VRChatConfigFlow
+from custom_components.vrchat.const import CONF_2FA_CODE_ENTITY, USER_AGENT
 from custom_components.vrchat.coordinator import (
     VRChatAccountDataCoordinator,
     VRChatUserDataCoordinator,
 )
-from custom_components.vrchat.sensor import VRChatUserStateSensor
+from custom_components.vrchat.image import VRChatUserCurrentAvatarImage
+from custom_components.vrchat.sensor import (
+    VRChatUserLocationSensor,
+    VRChatUserStateSensor,
+)
 
 
-@pytest.fixture
-def account() -> Iterator[VRChatAccountDataCoordinator]:
-    """Use real coordinators without starting authentication or HA entities."""
-    account = object.__new__(VRChatAccountDataCoordinator)
-    account.current_user_data = {"id": "me"}
-    account.users = {}
-    account.config_entry = MagicMock(unique_id="me", entry_id="entry")
-    account.hass = MagicMock()
-    account.api = MagicMock()
-    account.add_entities_callback_map = {}
-    with patch.object(VRChatUserDataCoordinator, "device_entry", None):
-        yield account
+def make_user(data: dict, *, world: object = None) -> VRChatUserDataCoordinator:
+    """Create an adapter around a high-level user without starting HA."""
+    entry = SimpleNamespace(unique_id="self", entry_id="entry")
+    registry = SimpleNamespace(
+        async_get_device_by_identifier=MagicMock(
+            return_value=SimpleNamespace(id="device")
+        )
+    )
+    account = cast(
+        VRChatAccountDataCoordinator,
+        SimpleNamespace(
+            config_entry=entry,
+            current_user_data={"id": "self"},
+            device_registry=registry,
+            hass=SimpleNamespace(),
+        ),
+    )
+    sdk_user = cast(
+        VRChatUser,
+        SimpleNamespace(
+            id=data["id"],
+            data=data,
+            world=world,
+            destination_world=None,
+        ),
+    )
+    return VRChatUserDataCoordinator(account, sdk_user)
+
+
+def test_device_info_does_not_write_bio_as_model() -> None:
+    """Bio stays profile data and is not added to HA device model."""
+    user = make_user({"id": "self", "displayName": "Self", "bio": "Profile"})
+
+    assert user.device_info["name"] == "Self"
+    assert "model" not in user.device_info
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        pytest.param(
+            {
+                "id": "friend",
+                "status": "active",
+                "iconUrl": "icon.png",
+                "userIcon": "user.png",
+            },
+            "icon.png",
+            id="icon-url",
+        ),
+        pytest.param(
+            {"id": "friend", "status": "active", "iconUrl": "", "userIcon": "user.png"},
+            "user.png",
+            id="empty-icon-falls-back",
+        ),
+        pytest.param(
+            {"id": "friend", "status": "active", "currentAvatarImageUrl": "avatar.png"},
+            "avatar.png",
+            id="avatar-fallback",
+        ),
+    ],
+)
+def test_state_sensor_picture_fallback(data: dict, expected: str) -> None:
+    """The state sensor uses the best available user picture URL."""
+    assert VRChatUserStateSensor(make_user(data)).entity_picture == expected
+
+
+def test_avatar_image_picture_uses_thumbnail_then_full_image() -> None:
+    """The avatar image entity falls back when no thumbnail is available."""
+    user = make_user({"id": "friend", "currentAvatarImageUrl": "full.png"})
+    image = object.__new__(VRChatUserCurrentAvatarImage)
+    image.user = user
+
+    assert image.entity_picture == "full.png"
+
+    user.user.data = {
+        "id": "friend",
+        "currentAvatarThumbnailImageUrl": "thumb.png",
+        "currentAvatarImageUrl": "full.png",
+    }
+    assert image.entity_picture == "thumb.png"
+
+
+@pytest.mark.asyncio
+async def test_avatar_image_clears_cache_when_url_disappears() -> None:
+    """A removed URL cannot serve old bytes, even if it later returns."""
+    image = object.__new__(VRChatUserCurrentAvatarImage)
+    image.user = SimpleNamespace(data={"currentAvatarImageUrl": "old.png"})
+    image._attr_image_url = "old.png"
+    image._cached_image = SimpleNamespace(content=b"old")
+
+    image.user.data = {}
+    assert await image.async_image() is None
+    assert image.image_last_updated is None
+    assert image._cached_image is None
+
+    image.user.data = {"currentAvatarImageUrl": "old.png"}
+    image._async_load_image_from_url = AsyncMock(
+        return_value=SimpleNamespace(content=b"fresh", content_type="image/png")
+    )
+    assert await image.async_image() == b"fresh"
+    image._async_load_image_from_url.assert_awaited_once_with("old.png")
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("event_type", "extra", "expected_location"),
+    ("step", "form_data"),
     [
-        pytest.param("friend-add", {}, "private", id="fetch-missing-location"),
         pytest.param(
-            "friend-online",
-            {"location": "traveling"},
-            "traveling",
-            id="apply-outer-location",
+            "async_step_login",
+            {"username": "user@example.com", "password": "secret"},
+            id="password",
         ),
+        pytest.param("async_step_enter_cookies", {"auth": "token"}, id="cookies"),
     ],
 )
-async def test_new_friend_event(
-    account: VRChatAccountDataCoordinator,
-    event_type: str,
-    extra: dict[str, str],
-    expected_location: str,
+async def test_config_flow_uses_ha_user_agent(
+    monkeypatch: pytest.MonkeyPatch, step: str, form_data: dict[str, str]
 ) -> None:
-    """Initial events retain fetched location and apply outer event fields."""
-    account.api.get_user = AsyncMock(
-        return_value={"id": "friend", "status": "active", "location": "private"}
-    )
-    tasks: list[asyncio.Task] = []
+    """Both authentication methods keep the integration's request identity."""
+    flow = VRChatConfigFlow()
+    monkeypatch.setattr(flow, "authenticate", AsyncMock(return_value={}))
 
-    def create_task(coro: Coroutine[None, None, None]) -> asyncio.Task[None]:
-        task = asyncio.create_task(coro)
-        tasks.append(task)
-        return task
+    await getattr(flow, step)(form_data)
 
-    with patch.object(account, "create_task", side_effect=create_task):
-        account._handle_ws_message(
-            {
-                "type": event_type,
-                "content": json.dumps(
-                    {
-                        "userId": "friend",
-                        "user": {"id": "friend", "status": "active"},
-                        **extra,
-                    }
-                ),
-            }
-        )
-        await asyncio.gather(*tasks)
-    user = account.users["friend"]
-    assert user.data["location"] == expected_location
-    assert VRChatUserStateSensor.get_state_from_user_data(user.data) == "active"
-    account.api.get_user.assert_awaited_once_with("friend")
+    assert flow.api.api_client.user_agent == USER_AGENT
+    await flow.close_api()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("description", ["", "existing"])
-async def test_update_description_preserves_presence(
-    account: VRChatAccountDataCoordinator, description: str
-) -> None:
-    """An incomplete profile response cannot erase current game presence."""
-    user = account.set_user(
+def test_unnamed_world_location_uses_world_id() -> None:
+    """An explicit empty world name displays its ID."""
+    user = make_user(
         {
-            "id": "me",
+            "id": "friend",
             "status": "active",
-            "statusDescription": description,
-            "presence": {"world": "private", "instance": "private"},
+            "location": "wrld_test:instance",
+            "worldId": "wrld_test",
+        },
+        world=SimpleNamespace(data={"name": ""}),
+    )
+
+    assert VRChatUserLocationSensor(user).native_value == "wrld_test"
+
+
+def test_location_preserves_resolved_name_while_world_metadata_is_missing() -> None:
+    """Missing metadata does not replace a resolved location with its ID."""
+    user = make_user(
+        {
+            "id": "friend",
+            "status": "active",
+            "location": "wrld_test:instance",
+            "worldId": "wrld_test",
         }
     )
-    with patch.object(
-        account,
-        "use_api",
-        new=AsyncMock(
-            return_value={"id": "me", "status": "active", "statusDescription": "new"}
-        ),
-    ):
-        await user.update_user(UpdateUserRequest(status_description="new"))
-    assert user.data["statusDescription"] == "new"
-    assert user.data["location"] == "private"
-    assert user.data["presence"]["world"] == "private"
-    assert VRChatUserStateSensor.get_state_from_user_data(user.data) == "active"
+    sensor = VRChatUserLocationSensor(user)
+    sensor._attr_native_value = "Resolved world"
+
+    assert sensor.native_value == "Resolved world"
 
 
-@pytest.mark.asyncio
-async def test_update_uses_latest_presence(
-    account: VRChatAccountDataCoordinator,
-) -> None:
-    """Merge against data received while the REST request was pending."""
-    user = account.set_user({"id": "me", "status": "active", "location": "offline"})
-    started = asyncio.Event()
-    finish = asyncio.Event()
-
-    async def response(callback: object) -> dict[str, str]:
-        started.set()
-        await finish.wait()
-        return {"id": "me", "statusDescription": "new"}
-
-    with patch.object(account, "use_api", side_effect=response):
-        task = asyncio.create_task(
-            user.update_user(UpdateUserRequest(status_description="new"))
+def test_pipeline_event_keeps_ha_event_payload() -> None:
+    """The account callback retains the custom integration event contract."""
+    coordinator = object.__new__(VRChatAccountDataCoordinator)
+    fired = []
+    coordinator.config_entry = SimpleNamespace(unique_id="self", entry_id="entry")
+    coordinator.hass = SimpleNamespace(
+        bus=SimpleNamespace(
+            async_fire=lambda event_type, data: fired.append((event_type, data))
         )
-        await started.wait()
-        await user.async_handle_event(
-            {
-                "type": "user-location",
-                "content": {
-                    "userId": "me",
-                    "user": {"id": "me", "status": "active"},
-                    "location": "private",
-                },
-            }
-        )
-        finish.set()
-        await task
-    assert user.data["location"] == "private"
-    assert user.data["statusDescription"] == "new"
-
-
-def test_set_user_does_not_overwrite_existing_user(
-    account: VRChatAccountDataCoordinator,
-) -> None:
-    """Concurrent initial fetches reuse the existing coordinator."""
-    user = account.set_user({"id": "friend", "location": "private"})
-    assert account.set_user({"id": "friend", "location": "offline"}, False) is user
-    assert user.data["location"] == "private"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "response",
-    [
-        pytest.param({"location": "offline"}, id="explicit-location"),
-        pytest.param(
-            {"presence": {"world": "offline", "instance": "offline"}},
-            id="fresh-presence",
-        ),
-    ],
-)
-async def test_update_accepts_explicit_presence(
-    account: VRChatAccountDataCoordinator, response: dict[str, str | dict[str, str]]
-) -> None:
-    """Explicit location updates replace previously derived location fields."""
-    user = account.set_user({"id": "me", "status": "active", "location": "private"})
-    with patch.object(account, "use_api", new=AsyncMock(return_value=response)):
-        await user.update_user(UpdateUserRequest(status_description="new"))
-    assert user.data["location"] == "offline"
-    assert user.data["worldId"] == "offline"
-    assert user.data["instanceId"] == "offline"
-    assert (
-        VRChatUserStateSensor.get_state_from_user_data(user.data)
-        == "active on web or mobile"
     )
+    user = make_user({"id": "friend", "displayName": "Friend"})
+    coordinator.users = {"friend": user}
+    content = {"userId": "friend", "travelingToWorldId": "wrld_test"}
+    event = VRChatEvent(
+        "friend-online", content, raw=json.dumps({"type": "friend-online"})
+    )
+
+    coordinator._pipeline_event(event, {"id": "friend", "displayName": "Old"})
+
+    event_type, data = fired[0]
+    assert event_type == "vrchat_event"
+    assert data["account_id"] == "self"
+    assert data["config_entry_id"] == "entry"
+    assert data["device_id"] == "device"
+    assert data["old_user"]["displayName"] == "Old"
+    assert data["content"]["travelingToWorldId"] == "wrld_test"
+
+
+def make_reauth_coordinator() -> tuple[VRChatAccountDataCoordinator, MagicMock]:
+    """Build a coordinator with a running account and a replacement API."""
+    replacement_api = MagicMock(close=AsyncMock())
+    old_api = MagicMock()
+    old_api.copy.return_value = replacement_api
+    old_client = MagicMock(api=old_api, close=AsyncMock())
+    coordinator = object.__new__(VRChatAccountDataCoordinator)
+    coordinator.client = old_client
+    coordinator.config_entry = SimpleNamespace(
+        unique_id="self",
+        entry_id="entry",
+        data={CONF_2FA_CODE_ENTITY: "sensor.code"},
+        async_start_reauth=MagicMock(),
+    )
+    coordinator.hass = SimpleNamespace(
+        states=SimpleNamespace(get=lambda _: SimpleNamespace(state="123456"))
+    )
+    coordinator.device_registry = SimpleNamespace(
+        async_get_device_by_identifier=MagicMock(return_value=None)
+    )
+    coordinator.add_entities_callback_map = {}
+    coordinator.users = {}
+    coordinator.auto_restart = True
+    coordinator._auth_task = None
+    return coordinator, replacement_api
+
+
+@pytest.mark.asyncio
+async def test_failed_reauthentication_keeps_existing_user(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A partially populated replacement must not replace an HA adapter."""
+    coordinator, replacement_api = make_reauth_coordinator()
+    existing = make_user({"id": "friend", "displayName": "Old"})
+    coordinator.users["friend"] = existing
+    old_user = existing.user
+    monkeypatch.setattr(coordinator_module, "RESTART_DUE_TO_AUTH_ERROR_BACKOFFS", [0])
+    monkeypatch.setattr(
+        coordinator, "_authenticate_api", AsyncMock(return_value={"id": "self"})
+    )
+
+    async def fail_after_user(self: VRChatAccount, initial: dict) -> None:
+        self.set_user({"id": "friend", "displayName": "Replacement"})
+        raise RuntimeError("friend fetch failed")
+
+    monkeypatch.setattr(VRChatAccount, "start", fail_after_user)
+
+    await coordinator._reauthenticate()
+
+    assert coordinator.users["friend"] is existing
+    assert existing.user is old_user
+    assert coordinator.client.api is not replacement_api
+    replacement_api.close.assert_awaited_once()
+    coordinator.config_entry.async_start_reauth.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_successful_reauthentication_commits_users_after_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """HA adapters switch only after the replacement has fully started."""
+    coordinator, _ = make_reauth_coordinator()
+    old_user = cast(
+        VRChatUser,
+        SimpleNamespace(id="friend", data={"id": "friend", "displayName": "Old"}),
+    )
+    existing = VRChatUserDataCoordinator(coordinator, old_user)
+    coordinator.users["friend"] = existing
+    monkeypatch.setattr(coordinator_module, "RESTART_DUE_TO_AUTH_ERROR_BACKOFFS", [0])
+    monkeypatch.setattr(
+        coordinator, "_authenticate_api", AsyncMock(return_value={"id": "self"})
+    )
+
+    async def start_with_user(self: VRChatAccount, initial: dict) -> None:
+        self.current_user_data = initial
+        self.set_user({"id": "friend", "displayName": "Replacement"})
+        assert existing.user is old_user
+        self.available = True
+
+    monkeypatch.setattr(VRChatAccount, "start", start_with_user)
+
+    await coordinator._reauthenticate()
+
+    assert coordinator.users["friend"] is existing
+    assert existing.user.data["displayName"] == "Replacement"
+    assert coordinator.client.users["friend"] is existing.user
+
+
+@pytest.mark.asyncio
+async def test_cancelled_reauthentication_closes_replacement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unloading during authentication closes the pending API."""
+    coordinator, replacement_api = make_reauth_coordinator()
+    started = asyncio.Event()
+
+    async def authenticate(_api: object) -> dict:
+        started.set()
+        await asyncio.Event().wait()
+        return {"id": "self"}
+
+    monkeypatch.setattr(coordinator, "_authenticate_api", authenticate)
+    coordinator._auth_task = asyncio.create_task(coordinator._reauthenticate())
+    await started.wait()
+
+    await coordinator.close()
+
+    replacement_api.close.assert_awaited_once()
+    coordinator.client.close.assert_awaited_once()

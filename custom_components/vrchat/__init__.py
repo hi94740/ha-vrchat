@@ -5,10 +5,10 @@ import logging
 from homeassistant.const import CONF_PASSWORD, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.typing import ConfigType
+from vrchatapi.highlevel import VRChatAPI
 
 from .action import actions
-from .api import VRChatAPI
-from .const import DOMAIN
+from .const import DOMAIN, USER_AGENT
 from .coordinator import VRChatAccountDataCoordinator, VRChatConfigEntry
 from .store import VRChatAuthCookieStore, get_vrchat_auth_cookie_store
 
@@ -41,7 +41,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: VRChatConfigEntry) -> bo
     """Set up VRChat from a config entry."""
 
     entry.runtime_data = VRChatAccountDataCoordinator(hass, entry)
-    await entry.runtime_data.starting_task
+    try:
+        await entry.runtime_data.async_start()
+    except BaseException:
+        await entry.runtime_data.close()
+        raise
 
     await hass.config_entries.async_forward_entry_setups(entry, _PLATFORMS)
 
@@ -63,7 +67,11 @@ async def async_remove_entry(hass: HomeAssistant, entry: VRChatConfigEntry) -> N
     cookie_store = get_vrchat_auth_cookie_store(hass, unique_id)
     if CONF_PASSWORD in entry.data:
         try:
-            async with VRChatAPI(entry.data, await cookie_store.async_load()) as api:
+            async with VRChatAPI(
+                entry.data,
+                await cookie_store.async_load(),
+                user_agent=USER_AGENT,
+            ) as api:
                 await api.logout()
         except Exception:
             _LOGGER.exception("Error logging out.")

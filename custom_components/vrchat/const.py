@@ -4,8 +4,9 @@ from enum import StrEnum
 from typing import Final
 
 from homeassistant.const import __version__
+from vrchatapi.highlevel.presence import VRChatSpecialLocationString
 
-from .utils import VRChatSpecialLocationString, svg_file_uri
+from .utils import svg_file_uri
 
 DOMAIN = "vrchat"
 
@@ -24,19 +25,7 @@ USER_AGENT: Final = (
     f"HomeAssistant/{__version__} https://github.com/home-assistant/core"
 )
 
-VRCHAT_API_HOST: Final = "api.vrchat.cloud"
 VRCHAT_USER_PAGE_BASE_URL: Final = "https://vrchat.com/home/user/"
-VRCHAT_WEBSOCKET_URL: Final = "wss://pipeline.vrchat.cloud"
-
-
-class VRChatWebsocketEventType(StrEnum):
-    """VRChat websocket event type enum."""
-
-    FRIEND_DELETE = "friend-delete"
-    FRIEND_OFFLINE = "friend-offline"
-    FRIEND_ACTIVE = "friend-active"
-
-    USER_UPDATE = "user-update"
 
 
 class VRChatUserState(StrEnum):
