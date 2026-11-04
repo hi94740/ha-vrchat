@@ -44,6 +44,7 @@ from .const import (
     WEBSOCKET_INACTIVE_TIMEOUT_SECOND,
 )
 from .store import InitialCurrentUserData, get_vrchat_auth_cookie_store
+from .utils import async_finish_task
 
 _LOGGER = logging.getLogger(__name__)
 EXCEPTION_MESSAGE_VRCHAT_WEBSOCKET_EVENT: Final = (
@@ -66,6 +67,8 @@ class VRChatAccountDataCoordinator:
         self.add_entities_callback_map: dict[str, AddConfigEntryEntitiesCallback] = {}
         self.auto_restart = True
         self._auth_task: asyncio.Task[None] | None = None
+        self._cookie_save_tasks: set[asyncio.Task[None]] = set()
+        self._close_task: asyncio.Task[None] | None = None
 
     @property
     def api(self) -> VRChatAPI:
@@ -112,7 +115,13 @@ class VRChatAccountDataCoordinator:
         )
 
     async def _save_cookie(self, api: VRChatAPI) -> None:
-        await self.cookie_store.async_save(api.cookie)
+        if not self.auto_restart:
+            return
+        # A cancelled API request must not leave an untracked disk write behind.
+        task = asyncio.create_task(self.cookie_store.async_save(api.cookie))
+        self._cookie_save_tasks.add(task)
+        task.add_done_callback(self._cookie_save_tasks.discard)
+        await async_finish_task(task)
 
     async def _authenticate_api(self, api: VRChatAPI) -> CurrentUser:
         try:
@@ -318,11 +327,33 @@ class VRChatAccountDataCoordinator:
     async def close(self) -> None:
         """Stop account and background work."""
         self.auto_restart = False
-        if self._auth_task is not None:
-            self._auth_task.cancel()
-            await asyncio.gather(self._auth_task, return_exceptions=True)
-        if self.client is not None:
-            await self.client.close()
+        if self._close_task is None:
+            self._close_task = asyncio.create_task(self._async_close())
+        task = self._close_task
+        try:
+            await async_finish_task(task)
+        except asyncio.CancelledError:
+            if task.cancelled() and self._close_task is task:
+                self._close_task = None
+            raise
+        except Exception:
+            if self._close_task is task:
+                self._close_task = None
+            raise
+
+    async def _async_close(self) -> None:
+        """Share teardown so concurrent callers cannot cancel writers twice."""
+        try:
+            if self._auth_task is not None:
+                self._auth_task.cancel()
+                await asyncio.gather(self._auth_task, return_exceptions=True)
+            if self.client is not None:
+                await self.client.close()
+        finally:
+            # Service calls can authenticate outside the SDK's background tasks.
+            # Finish any write they already started before handing off the store.
+            if self._cookie_save_tasks:
+                await asyncio.gather(*tuple(self._cookie_save_tasks))
 
 
 class VRChatUserDataCoordinator:

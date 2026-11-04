@@ -1,5 +1,6 @@
 """Config flow for the VRChat integration."""
 
+import asyncio
 import logging
 from typing import Any, Final
 
@@ -41,6 +42,7 @@ from .store import (
     VRChatConfigData,
     get_vrchat_auth_cookie_store,
 )
+from .utils import async_finish_task
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -289,9 +291,11 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def authenticate(self):
         """Authenticate and complete setup with configs stored in self.api."""
-        return await self.complete_setup(
-            self.api.config, self.api.cookie, await self.api.get_current_user()
-        )
+        api = self.api
+        current_user = await api.get_current_user()
+        # The request used the existing cookies. Save the complete updated jar,
+        # including any server-side rotations or removals, before closing it.
+        return await self.complete_setup(api.config, api.cookie, current_user)
 
     async def complete_setup(
         self,
@@ -313,27 +317,38 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
         else:
             self._abort_if_unique_id_mismatch()
 
-        await get_vrchat_auth_cookie_store(self.hass, current_user["id"]).async_save(
-            cookie
-        )
-        InitialCurrentUserData[current_user["id"]] = current_user
+        async def save_authenticated_cookie():
+            store = get_vrchat_auth_cookie_store(self.hass, current_user["id"])
+            await async_finish_task(asyncio.create_task(store.async_save(cookie)))
+            InitialCurrentUserData[current_user["id"]] = current_user
 
-        entry = self.entry
-        if entry is not None:
-            if CONF_PASSWORD in entry.data:
-                try:
-                    async with entry.runtime_data.api.copy() as api:
-                        await entry.runtime_data.close()
-                        await api.logout()
-                except Exception:
-                    _LOGGER.exception("Error logging out.")
-            return self.async_update_reload_and_abort(
-                entry,
-                title=current_user["username"],
-                data=config,
-            )
+        if entry is None:
+            await save_authenticated_cookie()
+            return self.async_create_entry(title=current_user["username"], data=config)
 
-        return self.async_create_entry(title=current_user["username"], data=config)
+        # Serialize with HA setup/reload, and inspect the current runtime only
+        # after obtaining the lock so another reload cannot replace our writer.
+        async with entry.setup_lock:
+            stopping_runtime = False
+            try:
+                if (runtime := getattr(entry, "runtime_data", None)) is not None:
+                    stopping_runtime = True
+                    # Cookie values cannot prove two server sessions differ.
+                    # Close local clients without revoking either session.
+                    await async_finish_task(asyncio.create_task(runtime.close()))
+                await save_authenticated_cookie()
+                return self.async_update_reload_and_abort(
+                    entry, title=current_user["username"], data=config
+                )
+            except BaseException:
+                InitialCurrentUserData.pop(current_user["id"], None)
+                if stopping_runtime:
+                    # Keep the old config and recover its stopped runtime. The
+                    # scheduled reload acquires setup_lock after this block exits.
+                    self.hass.async_create_task(
+                        self.hass.config_entries.async_reload(entry.entry_id)
+                    )
+                raise
 
 
 class CannotConnect(HomeAssistantError):

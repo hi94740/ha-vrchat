@@ -238,6 +238,8 @@ def make_reauth_coordinator() -> tuple[VRChatAccountDataCoordinator, MagicMock]:
     coordinator.users = {}
     coordinator.auto_restart = True
     coordinator._auth_task = None
+    coordinator._cookie_save_tasks = set()
+    coordinator._close_task = None
     return coordinator, replacement_api
 
 

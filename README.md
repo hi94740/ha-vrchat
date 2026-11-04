@@ -6,7 +6,7 @@ Unofficial VRChat integration that adds the status of you and your friends to Ho
 
 ## Requirements
 
-* Home Assistant 2026.3+
+* Home Assistant 2026.4+
 * A VRChat account (Log in with third-party account is **NOT** supported. If you only have a platform account (eg. Steam), check out [this guide](https://help.vrchat.com/hc/en-us/articles/360062659053-I-want-to-turn-my-platform-account-through-Steam-Meta-Pico-or-Viveport-into-a-VRChat-account).)
 
 ## Setup

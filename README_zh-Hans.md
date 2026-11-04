@@ -6,7 +6,7 @@
 
 ## 要求
 
-* Home Assistant 2026.3+
+* Home Assistant 2026.4+
 * VRChat 账号（**不支持**使用第三方账号登录。\n如果你只有平台账号（比如 Steam），请参考[此教程](https://help.vrchat.com/hc/en-us/articles/360062659053-I-want-to-turn-my-platform-account-through-Steam-Meta-Pico-or-Viveport-into-a-VRChat-account)将其转换为 VRChat 账号。）
 
 ## 安装和配置

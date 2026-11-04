@@ -1,7 +1,7 @@
 {
   "domain": "vrchat",
   "name": "VRChat",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "codeowners": ["@hi94740"],
   "documentation": "https://github.com/hi94740/ha-vrchat",
   "issue_tracker": "https://github.com/hi94740/ha-vrchat/issues",
@@ -9,5 +9,5 @@
   "after_dependencies": ["otp"],
   "integration_type": "hub",
   "iot_class": "cloud_push",
-  "requirements": ["vrchatapi-async==1.21.0post5"]
+  "requirements": ["vrchatapi-async==1.23.0"]
 }
