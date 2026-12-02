@@ -2,8 +2,8 @@
 
 import logging
 
-from homeassistant.const import CONF_PASSWORD, Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.const import CONF_PASSWORD, EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.core import Event, HomeAssistant
 from homeassistant.helpers.typing import ConfigType
 from vrchatapi.highlevel import VRChatAPI
 
@@ -41,21 +41,40 @@ async def async_setup_entry(hass: HomeAssistant, entry: VRChatConfigEntry) -> bo
     """Set up VRChat from a config entry."""
 
     entry.runtime_data = VRChatAccountDataCoordinator(hass, entry)
+    runtime = entry.runtime_data
+    stop_listener = None
+
+    async def async_stop(_event: Event) -> None:
+        await runtime.close()
+
     try:
-        await entry.runtime_data.async_start()
+        await runtime.async_start()
+        stop_listener = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, async_stop)
+        await hass.config_entries.async_forward_entry_setups(entry, _PLATFORMS)
     except BaseException:
-        await entry.runtime_data.close()
+        if stop_listener is not None:
+            stop_listener()
+        await runtime.close()
         raise
 
-    await hass.config_entries.async_forward_entry_setups(entry, _PLATFORMS)
+    entry.async_on_unload(stop_listener)
 
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: VRChatConfigEntry) -> bool:
     """Unload a config entry."""
-    if unload_ok := await hass.config_entries.async_unload_platforms(entry, _PLATFORMS):
-        await entry.runtime_data.close()
+    runtime = entry.runtime_data
+    try:
+        await runtime.async_pause_discovery()
+        unload_ok = await hass.config_entries.async_unload_platforms(entry, _PLATFORMS)
+    except BaseException:
+        runtime.resume_discovery()
+        raise
+    if unload_ok:
+        await runtime.close()
+    else:
+        runtime.resume_discovery()
     return unload_ok
 
 
