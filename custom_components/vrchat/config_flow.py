@@ -1,7 +1,6 @@
 """Config flow for the VRChat integration."""
 
 import asyncio
-import logging
 from typing import Any, Final
 
 import voluptuous as vol
@@ -44,8 +43,6 @@ from .store import (
     get_vrchat_auth_cookie_store,
 )
 from .utils import async_finish_task
-
-_LOGGER = logging.getLogger(__name__)
 
 
 class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -313,8 +310,6 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
         """Final steps to complete setup."""
 
         await self.close_api()
-
-        _LOGGER.info(current_user)
 
         await self.async_set_unique_id(current_user["id"], raise_on_progress=True)
 
