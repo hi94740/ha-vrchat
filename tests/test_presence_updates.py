@@ -368,7 +368,10 @@ def test_nullable_presence_and_explicit_clear() -> None:
 
     extract = VRChatUserStatusDescriptionSensor.get_raw_state_from_user_data
     assert extract({"presence": None}) is None
-    assert extract({"statusDescription": "", "presence": {"statusDescription": "stale"}}) == ""
+    assert (
+        extract({"statusDescription": "", "presence": {"statusDescription": "stale"}})
+        == ""
+    )
 
 
 def test_normalized_status_is_a_supported_ha_enum() -> None:

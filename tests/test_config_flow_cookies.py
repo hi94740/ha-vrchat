@@ -286,6 +286,7 @@ def prepare_runtime_handoff(monkeypatch: pytest.MonkeyPatch):
     runtime = object.__new__(VRChatAccountDataCoordinator)
     runtime.cookie_store = store
     runtime.auto_restart = True
+    runtime.users = {}
     runtime._auth_task = None
     runtime._cookie_save_tasks = set()
     runtime._close_task = None
