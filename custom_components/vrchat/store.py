@@ -29,7 +29,7 @@ def get_vrchat_auth_cookie_store(hass: HomeAssistant, id: str):
     """Get an auth cookie store for given user id."""
     store = VRChatAuthCookieStore.get(id)
     if store is None:
-        store = Store[VRChatAuthCookie](hass, 1, f"{DOMAIN}.{id}")
+        store = Store[VRChatAuthCookie](hass, 1, f"{DOMAIN}.{id}", private=True)
         VRChatAuthCookieStore[id] = store
     return store
 
