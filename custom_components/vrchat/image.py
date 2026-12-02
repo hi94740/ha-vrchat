@@ -77,11 +77,15 @@ class VRChatUserLocationImage(VRChatUserLocationEntityMixin, VRChatUserDataImage
     @property
     def vrchat_user_data_state(self):
         """Location image url."""
+        if self.explicit_hidden_location is not None:
+            return None
         return self.vrchat_user_world_data_get("imageUrl")
 
     @property
     def entity_picture(self):
         """Location image thumbnail URL."""
+        if self.explicit_hidden_location is not None:
+            return None
         return self.vrchat_user_world_data_get("thumbnailImageUrl")
 
 

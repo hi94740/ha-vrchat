@@ -335,3 +335,26 @@ async def test_location_wait_uses_sdk_shared_fetch() -> None:
     await VRChatUserLocationSensor(user).async_update()
 
     world.get_data.assert_awaited_once_with()
+
+
+@pytest.mark.parametrize("location", ["private", "offline"])
+def test_special_location_hides_stale_world(location: str) -> None:
+    """An explicit state wins over stale world and destination fields."""
+    from custom_components.vrchat.image import VRChatUserLocationImage
+
+    world = SimpleNamespace(
+        data={"name": "Old map", "thumbnailImageUrl": "old.png", "imageUrl": "map.png"}
+    )
+    user = make_user(
+        {"id": "friend", "status": "offline", "location": location}, world=world
+    )
+    user.user.destination_world = world
+    sensor = VRChatUserLocationSensor(user)
+    image = object.__new__(VRChatUserLocationImage)
+    image.user = user
+
+    assert sensor.native_value == location
+    assert sensor.entity_picture is None
+    assert "name" not in sensor.extra_state_attributes
+    assert image.entity_picture is None
+    assert image.image_url is None

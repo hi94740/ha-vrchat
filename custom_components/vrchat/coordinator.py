@@ -30,7 +30,10 @@ from vrchatapi.highlevel import (
     VRChatUser,
     VRChatWorldData,
 )
-from vrchatapi.highlevel.presence import process_vrchat_string
+from vrchatapi.highlevel.presence import (
+    VRChatSpecialLocationString,
+    process_vrchat_string,
+)
 from vrchatapi.highlevel.types import CurrentUser, HighLevelUserData, User
 from vrchatapi.websocket import VRChatEvent, VRChatWebSocketError
 
@@ -584,6 +587,17 @@ class VRChatUserLocationEntityMixin:
 
     subscribe_to_world_update = True
 
+    @property
+    def explicit_hidden_location(self) -> str | None:
+        """Return an explicit private or offline state instead of stale metadata."""
+        location = self.get_state_from_user_data(self.user.data, "location")
+        if location in (
+            VRChatSpecialLocationString.PRIVATE,
+            VRChatSpecialLocationString.OFFLINE,
+        ):
+            return location
+        return None
+
     @classmethod
     def should_add_based_on_user_data(cls, user_data):
         """Should always add user location data."""
@@ -592,6 +606,8 @@ class VRChatUserLocationEntityMixin:
     async def async_update(self):
         """Wait for world data update task if necessary."""
 
+        if self.explicit_hidden_location is not None:
+            return
         world: VRChatWorldData | None = self.user.world or self.user.destination_world
 
         if world is None:

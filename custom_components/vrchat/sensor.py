@@ -162,6 +162,8 @@ class VRChatUserLocationSensor(
     @property
     def entity_picture(self):
         """Location image thumbnail URL."""
+        if self.explicit_hidden_location is not None:
+            return None
         return self.vrchat_user_world_data_get("thumbnailImageUrl")
 
     @property
@@ -192,6 +194,8 @@ class VRChatUserLocationSensor(
             location := self.get_state_from_user_data(self.user.data, "location")
         ) is not None and location.startswith(VRChatSpecialLocationString.TRAVELING):
             self._attr_native_value = VRChatSpecialLocationString.TRAVELING.value
+        elif self.explicit_hidden_location is not None:
+            self._attr_native_value = self.explicit_hidden_location
         else:
             name = self.vrchat_user_world_data_get("name")
             if name == "":
@@ -209,7 +213,11 @@ class VRChatUserLocationSensor(
     def extra_state_attributes(self):
         """World data."""
         user_data_get = self.user.data.get
-        if (world := self.user.world) is not None and (data := world.data) is not None:
+        if (
+            self.explicit_hidden_location is None
+            and (world := self.user.world) is not None
+            and (data := world.data) is not None
+        ):
             return {"instanceId": user_data_get("instanceId"), **data}
         return {
             "id": user_data_get("worldId"),
