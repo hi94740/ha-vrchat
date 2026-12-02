@@ -1,11 +1,13 @@
 """Setup selects for the VRChat integration."""
 
-from vrchatapi import UpdateUserRequest
-
 from homeassistant.components.select import SelectEntity, SelectEntityDescription
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.entity_platform import (
+    AddConfigEntryEntitiesCallback,
+    async_get_current_platform,
+)
+from vrchatapi import UpdateUserRequest
 
 from .binary_sensor import VRChatUserIsInGameBinarySensor
 from .const import (
@@ -25,7 +27,9 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up entry."""
-    config_entry.runtime_data.setup_entities(Platform.SELECT, async_add_entities)
+    await config_entry.runtime_data.async_setup_platform(
+        Platform.SELECT, async_get_current_platform()
+    )
 
 
 VRCHAT_CURRENT_USER_STATUS_OPTIONS = VRCHAT_USER_STATUS_OPTIONS.copy()

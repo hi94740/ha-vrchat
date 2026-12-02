@@ -7,7 +7,10 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.entity_platform import (
+    AddConfigEntryEntitiesCallback,
+    async_get_current_platform,
+)
 from vrchatapi.highlevel.presence import (
     VRCHAT_WORLD_ID_PREFIX,
     VRChatSpecialLocationString,
@@ -38,7 +41,9 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up entry."""
-    config_entry.runtime_data.setup_entities(Platform.SENSOR, async_add_entities)
+    await config_entry.runtime_data.async_setup_platform(
+        Platform.SENSOR, async_get_current_platform()
+    )
 
 
 class VRChatUserDataSensorEntity(

@@ -5,7 +5,10 @@ from datetime import UTC, datetime
 from homeassistant.components.image import ImageEntity, ImageEntityDescription
 from homeassistant.const import EntityCategory, Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.entity_platform import (
+    AddConfigEntryEntitiesCallback,
+    async_get_current_platform,
+)
 
 from .coordinator import (
     VRChatConfigEntry,
@@ -20,7 +23,9 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up entry."""
-    config_entry.runtime_data.setup_entities(Platform.IMAGE, async_add_entities)
+    await config_entry.runtime_data.async_setup_platform(
+        Platform.IMAGE, async_get_current_platform()
+    )
 
 
 class VRChatUserDataImageEntity(

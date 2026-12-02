@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Mapping
-from functools import cached_property
+from functools import cached_property, partial
 from typing import Any, Final
 
 import vrchatapi
@@ -20,7 +20,7 @@ from homeassistant.exceptions import (
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
-from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.entity_platform import EntityPlatform
 from vrchatapi.exceptions import UnauthorizedException
 from vrchatapi.highlevel import (
     AccountIdMismatch,
@@ -68,7 +68,9 @@ class VRChatAccountDataCoordinator:
         self.cookie_store = get_vrchat_auth_cookie_store(hass, entry.unique_id)
         self.client: VRChatAccount | None = None
         self.users: dict[str, VRChatUserDataCoordinator] = {}
-        self.add_entities_callback_map: dict[str, AddConfigEntryEntitiesCallback] = {}
+        self.entity_platforms: dict[str, EntityPlatform] = {}
+        self.discovery_paused = False
+        self._membership_lock = asyncio.Lock()
         self.auto_restart = True
         self._auth_task: asyncio.Task[None] | None = None
         self._cookie_save_tasks: set[asyncio.Task[None]] = set()
@@ -152,11 +154,16 @@ class VRChatAccountDataCoordinator:
 
     def _new_client(self, api: VRChatAPI, *, notify: bool = True) -> VRChatAccount:
         assert self.config_entry.unique_id is not None
-        return VRChatAccount(
+
+        async def before_user_remove(user_id: str) -> None:
+            await self._async_prepare_user_removal(client, user_id)
+
+        client = VRChatAccount(
             api,
             self.config_entry.unique_id,
             on_user=self._user_updated if notify else None,
             on_remove=self._user_removed if notify else None,
+            before_user_remove=before_user_remove,
             on_event=self._pipeline_event,
             on_available=self._availability_updated if notify else None,
             on_auth_error=self._auth_error,
@@ -164,6 +171,7 @@ class VRChatAccountDataCoordinator:
             retry_delay=RETRY_DELAY_SECOND,
             inactive_timeout=WEBSOCKET_INACTIVE_TIMEOUT_SECOND,
         )
+        return client
 
     async def async_start(self) -> None:
         """Authenticate and start the SDK account."""
@@ -207,7 +215,8 @@ class VRChatAccountDataCoordinator:
             user = self.users[data.id] = VRChatUserDataCoordinator(self, data)
         else:
             user.user = data
-        user.setup_entities()
+        if self.discovery_paused or user.removing:
+            return
         user.async_update_entities(force_refresh=True, world_update=world_update)
         if (device := user.device_entry) is not None:
             self.device_registry.async_update_device(
@@ -215,15 +224,41 @@ class VRChatAccountDataCoordinator:
                 name=data.data.get("displayName"),
             )
 
+    async def _async_prepare_user_removal(
+        self, source: VRChatAccount, user_id: str, *, missing_only: bool = False
+    ) -> None:
+        """Drain discovery and remove the HA device before SDK removal commits."""
+        async with self._membership_lock:
+            if self.client is not source or (user := self.users.get(user_id)) is None:
+                return
+            if missing_only and user_id in source.users:
+                return
+            user.removing = True
+            await user.async_drain_registrations()
+            # Retire live entity instances before a same-ID re-add can be scheduled.
+            for entity_cls, entity in tuple(user.added_entity_map.items()):
+                if (
+                    (platform := entity.platform) is not None
+                    and (entity_id := entity.entity_id) is not None
+                    and platform.entities.get(entity_id) is entity
+                ):
+                    await entity.async_remove(force_remove=True)
+                    user.added_entity_map.pop(entity_cls, None)
+            if missing_only and user_id in source.users:
+                user.removing = False
+                self._user_updated(source.users[user_id], False)
+                return
+            if (device := user.device_entry) is not None:
+                self.device_registry.async_remove_device(device.id)
+
     def _user_removed(self, user_id: str) -> None:
-        if (user := self.users.pop(user_id, None)) is not None and (
-            device := user.device_entry
-        ) is not None:
-            self.device_registry.async_remove_device(device.id)
+        self.users.pop(user_id, None)
 
     def _availability_updated(self, available: bool) -> None:
-        for user in self.users.values():
-            user.async_update_entities(force_refresh=available)
+        if not self.discovery_paused:
+            for user in self.users.values():
+                if not user.removing:
+                    user.async_update_entities(force_refresh=available)
 
     def _auth_error(self, error: Exception) -> None:
         _LOGGER.error("VRChat authentication expired: %s", error)
@@ -257,31 +292,50 @@ class VRChatAccountDataCoordinator:
                 _LOGGER.exception("VRChat account recovery failed")
                 await replacement.close()
                 continue
-            replacement.on_user = self._user_updated
-            replacement.on_remove = self._user_removed
-            replacement.on_available = self._availability_updated
-            self.client = replacement
-            for user_id in tuple(self.users):
-                if user_id not in replacement.users:
-                    self._user_removed(user_id)
-            for user in replacement.users.values():
-                self._user_updated(user, False)
-            self._availability_updated(replacement.available)
+            # Finish the handoff as one owned task even if shutdown cancels
+            # the reauthentication caller while registrations are draining.
+            await async_finish_task(
+                asyncio.create_task(
+                    self._async_commit_reauthentication(old_client, replacement)
+                )
+            )
+            return
+        self.config_entry.async_start_reauth(self.hass)
+
+    async def _async_commit_reauthentication(
+        self, old_client: VRChatAccount, replacement: VRChatAccount
+    ) -> None:
+        """Switch callbacks, then reconcile removed and retained HA adapters."""
+        async with self._membership_lock:
             old_client.on_user = None
             old_client.on_remove = None
             old_client.on_event = None
             old_client.on_available = None
             old_client.on_auth_error = None
-            close_task = asyncio.create_task(old_client.close())
+            self.client = replacement
+            replacement.on_user = self._user_updated
+            replacement.on_remove = self._user_removed
+            replacement.on_available = self._availability_updated
+        try:
+            for user_id in tuple(self.users):
+                if (sdk_user := replacement.users.get(user_id)) is not None:
+                    self.users[user_id].removing = False
+                    self._user_updated(sdk_user, False)
+                else:
+                    await self._async_prepare_user_removal(
+                        replacement, user_id, missing_only=True
+                    )
+                    if user_id not in replacement.users:
+                        self._user_removed(user_id)
+            for sdk_user in tuple(replacement.users.values()):
+                if sdk_user.id not in self.users:
+                    self._user_updated(sdk_user, False)
+            self._availability_updated(replacement.available)
+        finally:
             try:
-                await asyncio.shield(close_task)
-            except asyncio.CancelledError:
-                await close_task
-                raise
+                await old_client.close()
             except Exception:
                 _LOGGER.exception("Failed to close the previous VRChat account")
-            return
-        self.config_entry.async_start_reauth(self.hass)
 
     def _pipeline_event(
         self,
@@ -320,17 +374,38 @@ class VRChatAccountDataCoordinator:
         except Exception:
             _LOGGER.exception(EXCEPTION_MESSAGE_VRCHAT_WEBSOCKET_EVENT)
 
-    def setup_entities(
-        self, platform: str, add_entities: AddConfigEntryEntitiesCallback
-    ) -> None:
-        """Register a platform and create entities for existing users."""
-        self.add_entities_callback_map[platform] = add_entities
-        for user in self.users.values():
-            user.setup_entities(platform)
+    async def async_setup_platform(self, name: str, platform: EntityPlatform) -> None:
+        """Register the platform and initialize current users."""
+        if self.discovery_paused:
+            return
+        self.entity_platforms[name] = platform
+        tasks = [
+            task
+            for user in self.users.values()
+            if (task := user.setup_entities(name)) is not None
+        ]
+        # A single friend removal must not cancel the HA platform setup.
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def async_pause_discovery(self) -> None:
+        """Block new registrations and wait for platform jobs to settle."""
+        self.discovery_paused = True
+        await asyncio.gather(
+            *(user.async_drain_registrations() for user in tuple(self.users.values()))
+        )
+
+    def resume_discovery(self) -> None:
+        """Resume discovery if HA could not complete an unload."""
+        if self.auto_restart:
+            self.discovery_paused = False
+            for user in self.users.values():
+                user.setup_entities()
 
     async def close(self) -> None:
         """Stop account and background work."""
         self.auto_restart = False
+        self.discovery_paused = True
         if self._close_task is None:
             self._close_task = asyncio.create_task(self._async_close())
         task = self._close_task
@@ -351,6 +426,7 @@ class VRChatAccountDataCoordinator:
             if self._auth_task is not None:
                 self._auth_task.cancel()
                 await asyncio.gather(self._auth_task, return_exceptions=True)
+            await self.async_pause_discovery()
             if self.client is not None:
                 await self.client.close()
         finally:
@@ -369,6 +445,8 @@ class VRChatUserDataCoordinator:
         ] = {}
         self.account = account
         self.user = user
+        self.removing = False
+        self.registration_tasks: set[asyncio.Task[None]] = set()
 
     @property
     def data(self) -> User:
@@ -426,23 +504,75 @@ class VRChatUserDataCoordinator:
         """Schedule entities affected by user or world data changes."""
         self.setup_entities()
         for entity in self.added_entity_map.values():
-            if not world_update or entity.subscribe_to_world_update:
+            if entity._vrchat_added and (
+                not world_update or entity.subscribe_to_world_update
+            ):
                 entity.async_schedule_update_ha_state(force_refresh=force_refresh)
 
-    def setup_entities(self, platform: str | None = None) -> None:
-        """Set up all entities, or the selected platform."""
-        platforms = self.account.add_entities_callback_map
-        for selected in platforms if platform is None else (platform,):
-            if selected not in platforms:
+    def setup_entities(self, platform: str | None = None) -> asyncio.Task[None] | None:
+        """Schedule tracked registration independently for every user and platform."""
+        if self.removing or self.account.discovery_paused:
+            return None
+        platforms = self.account.entity_platforms
+        last_task = None
+        for platform_name in platforms if platform is None else (platform,):
+            if platform_name not in platforms:
                 continue
-            add_entities = platforms[selected]
-            for entity_cls in vrchat_user_data_entity_classes_map[selected]:
+            new_entities = []
+            for entity_cls in vrchat_user_data_entity_classes_map[platform_name]:
                 if entity_cls not in self.added_entity_map and entity_cls.should_add(
                     self
                 ):
                     entity = entity_cls(self)
                     self.added_entity_map[entity_cls] = entity
-                    add_entities([entity], update_before_add=True)
+                    new_entities.append(entity)
+            if new_entities:
+                last_task = self.account.config_entry.async_create_task(
+                    self.account.hass,
+                    self._async_register_entities(
+                        platforms[platform_name], new_entities
+                    ),
+                    f"Register VRChat {platform_name} entities for {self.user.id}",
+                    eager_start=False,
+                )
+                self.registration_tasks.add(last_task)
+                last_task.add_done_callback(
+                    partial(self._registration_finished, new_entities)
+                )
+        return last_task
+
+    async def _async_register_entities(
+        self, platform: EntityPlatform, entities: list[VRChatUserDataEntity]
+    ) -> None:
+        """Register from cached data; later world notifications fill in metadata."""
+        try:
+            await platform.async_add_entities(entities, update_before_add=False)
+        except Exception:
+            _LOGGER.exception("Unable to register VRChat entities")
+
+    def _registration_finished(
+        self, entities: list[VRChatUserDataEntity], task: asyncio.Task[None]
+    ) -> None:
+        self.registration_tasks.discard(task)
+        # Preserve disabled entities; only retry additions that never got to HA.
+        for entity in entities:
+            if entity.entity_id is None:
+                entity_cls = type(entity)
+                if self.added_entity_map.get(entity_cls) is entity:
+                    self.added_entity_map.pop(entity_cls)
+
+    async def async_drain_registrations(self) -> None:
+        """Cancel and join outstanding registrations without cancelling twice."""
+        if not (tasks := tuple(self.registration_tasks)):
+            return
+        for task in tasks:
+            if not task.done() and not task.cancelling():
+                task.cancel()
+
+        async def join() -> None:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        await async_finish_task(asyncio.create_task(join()))
 
 
 class VRChatAccountSetupFailed(ConfigEntryNotReady):
@@ -501,6 +631,15 @@ class VRChatUserDataEntity(Entity):
     def __init__(self, user: VRChatUserDataCoordinator):
         """Initialization."""
         self.user = user
+        self._vrchat_added = False
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self._vrchat_added = True
+
+    async def async_will_remove_from_hass(self) -> None:
+        self._vrchat_added = False
+        await super().async_will_remove_from_hass()
 
     @property
     def available(self):

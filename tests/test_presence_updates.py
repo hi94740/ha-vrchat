@@ -234,7 +234,9 @@ def make_reauth_coordinator() -> tuple[VRChatAccountDataCoordinator, MagicMock]:
     coordinator.device_registry = SimpleNamespace(
         async_get_device_by_identifier=MagicMock(return_value=None)
     )
-    coordinator.add_entities_callback_map = {}
+    coordinator.entity_platforms = {}
+    coordinator.discovery_paused = False
+    coordinator._membership_lock = asyncio.Lock()
     coordinator.users = {}
     coordinator.auto_restart = True
     coordinator._auth_task = None
@@ -258,7 +260,7 @@ async def test_failed_reauthentication_keeps_existing_user(
     )
 
     async def fail_after_user(self: VRChatAccount, initial: dict) -> None:
-        self.set_user({"id": "friend", "displayName": "Replacement"})
+        await self.async_set_user({"id": "friend", "displayName": "Replacement"})
         raise RuntimeError("friend fetch failed")
 
     monkeypatch.setattr(VRChatAccount, "start", fail_after_user)
@@ -291,7 +293,7 @@ async def test_successful_reauthentication_commits_users_after_start(
 
     async def start_with_user(self: VRChatAccount, initial: dict) -> None:
         self.current_user_data = initial
-        self.set_user({"id": "friend", "displayName": "Replacement"})
+        await self.async_set_user({"id": "friend", "displayName": "Replacement"})
         assert existing.user is old_user
         self.available = True
 
