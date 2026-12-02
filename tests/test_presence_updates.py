@@ -358,3 +358,12 @@ def test_special_location_hides_stale_world(location: str) -> None:
     assert "name" not in sensor.extra_state_attributes
     assert image.entity_picture is None
     assert image.image_url is None
+
+
+def test_nullable_presence_and_explicit_clear() -> None:
+    """A null presence is safe and an explicit clear still wins."""
+    from custom_components.vrchat.sensor import VRChatUserStatusDescriptionSensor
+
+    extract = VRChatUserStatusDescriptionSensor.get_raw_state_from_user_data
+    assert extract({"presence": None}) is None
+    assert extract({"statusDescription": "", "presence": {"statusDescription": "stale"}}) == ""

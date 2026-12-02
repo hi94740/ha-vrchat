@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Mapping
 from functools import cached_property
 from typing import Any, Final
 
@@ -538,7 +539,8 @@ class VRChatUserDataEntity(Entity):
             key = cls.entity_description.key
         if key in user_data:
             return user_data.get(key)
-        return user_data.get("presence", {}).get(key)
+        presence = user_data.get("presence")
+        return presence.get(key) if isinstance(presence, Mapping) else None
 
     @classmethod
     def get_state_from_user_data(cls, user_data: User, key: str | None = None):
