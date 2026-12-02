@@ -8,6 +8,7 @@ import voluptuous as vol
 import vrchatapi.exceptions
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.const import CONF_OPTIONS, CONF_PASSWORD, CONF_USERNAME
+from homeassistant.core import callback
 from homeassistant.data_entry_flow import section
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.selector import (
@@ -59,9 +60,15 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def close_api(self):
         """Close current API object."""
-        if self.api is not None:
-            await self.api.close()
+        if (api := self.api) is not None:
             self._api = None
+            await async_finish_task(asyncio.create_task(api.close()))
+
+    @callback
+    def async_remove(self) -> None:
+        """Close a temporary API session if setup or 2FA is cancelled."""
+        if self.api is not None:
+            self.hass.async_create_task(self.close_api())
 
     async def set_api(self, api):
         """Set current API object."""

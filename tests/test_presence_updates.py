@@ -376,3 +376,20 @@ def test_normalized_status_is_a_supported_ha_enum() -> None:
     state = VRChatUserStatusSensor.get_state_from_user_data
     assert state({"status": "join_me"}) == "join me"
     assert state({"status": "future_state"}) is None
+
+
+@pytest.mark.asyncio
+async def test_cancelled_config_flow_closes_temporary_client() -> None:
+    """Cancelling a flow disposes the local client without a server logout."""
+    flow = VRChatConfigFlow()
+    flow._api = api = SimpleNamespace(close=AsyncMock())
+    tasks = []
+    flow.hass = SimpleNamespace(
+        async_create_task=lambda coro: tasks.append(asyncio.create_task(coro))
+    )
+
+    flow.async_remove()
+    await asyncio.gather(*tasks)
+
+    api.close.assert_awaited_once_with()
+    assert flow.api is None
