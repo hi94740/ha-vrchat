@@ -229,11 +229,8 @@ class VRChatAccountDataCoordinator:
         if self.discovery_paused or user.removing:
             return
         user.async_update_entities(force_refresh=True, world_update=world_update)
-        if (device := user.device_entry) is not None:
-            self.device_registry.async_update_device(
-                device.id,
-                name=data.data.get("displayName"),
-            )
+        if not world_update:
+            user.async_sync_device_name()
 
     async def _async_prepare_user_removal(
         self, source: VRChatAccount, user_id: str, *, missing_only: bool = False
@@ -495,6 +492,15 @@ class VRChatUserDataCoordinator:
             )
         return registry.async_get_device({identifier})
 
+    def async_sync_device_name(self) -> None:
+        """Apply display-name changes without touching user customizations."""
+        if (
+            (name := self.user.data.get("displayName"))
+            and (device := self.device_entry) is not None
+            and name != device.name
+        ):
+            self.account.device_registry.async_update_device(device.id, name=name)
+
     def async_sync_device_parent(self) -> None:
         """Link a friend to the same account, without changing user metadata."""
         if self.is_current_user or (friend_device := self.device_entry) is None:
@@ -658,6 +664,7 @@ class VRChatUserDataEntity(Entity):
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self.user.async_sync_device_parent()
+        self.user.async_sync_device_name()
         self._vrchat_added = True
 
     async def async_will_remove_from_hass(self) -> None:
