@@ -65,6 +65,16 @@ class VRChatUserStatusSensor(VRChatUserDataSensorEntity):
 
     icon_map = VRCHAT_USER_STATUS_ICON_MAP
 
+    @classmethod
+    def get_state_from_user_data(cls, user_data, key=None):
+        """Normalize only the status enumeration, not arbitrary strings."""
+        state = super().get_state_from_user_data(user_data, key)
+        if isinstance(state, str):
+            normalized = state.replace("_", " ")
+            if normalized in VRCHAT_USER_STATUS_OPTIONS:
+                return normalized
+        return None
+
     @property
     def entity_picture(self):
         """User status indicator."""
@@ -137,8 +147,8 @@ class VRChatUserStateSensor(VRChatUserDataSensorEntity):
         # if platform in VRChatUserPlatformMobile:
         #     return VRChatUserState.ACTIVE_ON_MOBILE
         if status == VRChatUserState.OFFLINE:
-            return VRChatUserState.OFFLINE
-        return VRChatUserState.ACTIVE_ON_WEB_OR_MOBILE
+            return VRChatUserState.OFFLINE.value
+        return VRChatUserState.ACTIVE_ON_WEB_OR_MOBILE.value
 
     @property
     def extra_state_attributes(self):
