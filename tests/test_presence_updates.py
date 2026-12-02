@@ -325,3 +325,13 @@ async def test_cancelled_reauthentication_closes_replacement(
 
     replacement_api.close.assert_awaited_once()
     coordinator.client.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_location_wait_uses_sdk_shared_fetch() -> None:
+    """Wait via the SDK rather than awaiting the cache-owned task directly."""
+    world = SimpleNamespace(data=None, task=object(), get_data=AsyncMock())
+    user = make_user({"id": "friend"}, world=world)
+    await VRChatUserLocationSensor(user).async_update()
+
+    world.get_data.assert_awaited_once_with()

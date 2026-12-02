@@ -599,4 +599,4 @@ class VRChatUserLocationEntityMixin:
         if world.data is not None:
             return
         if world.task is not None:
-            await world.task
+            await world.get_data()
