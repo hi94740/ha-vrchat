@@ -49,6 +49,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: VRChatConfigEntry) -> bo
 
     try:
         await runtime.async_start()
+        runtime.async_register_account_device()
         stop_listener = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, async_stop)
         await hass.config_entries.async_forward_entry_setups(entry, _PLATFORMS)
     except BaseException:

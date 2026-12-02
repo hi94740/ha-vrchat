@@ -209,6 +209,17 @@ class VRChatAccountDataCoordinator:
             _LOGGER.exception("Unknown setup error")
             raise VRChatAccountSetupFailed(self.config_entry) from error
 
+    def async_register_account_device(self) -> None:
+        """Ensure the parent device exists before registering any friend entities."""
+        account_id = self.config_entry.unique_id
+        assert account_id is not None
+        self.device_registry.async_get_or_create(
+            config_entry_id=self.config_entry.entry_id,
+            identifiers={(DOMAIN, f"{account_id}:{account_id}")},
+            name=self.current_user_data.get("displayName"),
+            configuration_url=VRCHAT_USER_PAGE_BASE_URL + account_id,
+        )
+
     def _user_updated(self, data: VRChatUser, world_update: bool) -> None:
         user = self.users.get(data.id)
         if user is None:
@@ -484,6 +495,17 @@ class VRChatUserDataCoordinator:
             )
         return registry.async_get_device({identifier})
 
+    def async_sync_device_parent(self) -> None:
+        """Link a friend to the same account, without changing user metadata."""
+        if self.is_current_user or (friend_device := self.device_entry) is None:
+            return
+        if (account_device := self.account.current_user.device_entry) is not None and (
+            friend_device.via_device_id != account_device.id
+        ):
+            self.account.device_registry.async_update_device(
+                friend_device.id, via_device_id=account_device.id
+            )
+
     @cached_property
     def is_current_user(self) -> bool:
         """Return whether this is the configured account."""
@@ -635,6 +657,7 @@ class VRChatUserDataEntity(Entity):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
+        self.user.async_sync_device_parent()
         self._vrchat_added = True
 
     async def async_will_remove_from_hass(self) -> None:
