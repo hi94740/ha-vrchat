@@ -530,12 +530,16 @@ class VRChatUserDataCoordinator:
         self, *, force_refresh: bool, world_update: bool = False
     ) -> None:
         """Schedule entities affected by user or world data changes."""
-        self.setup_entities()
+        if not world_update:
+            self.setup_entities()
         for entity in self.added_entity_map.values():
             if entity._vrchat_added and (
                 not world_update or entity.subscribe_to_world_update
             ):
-                entity.async_schedule_update_ha_state(force_refresh=force_refresh)
+                try:
+                    entity.async_push_state(refresh_location=force_refresh)
+                except Exception:
+                    _LOGGER.exception("Unable to publish VRChat entity state")
 
     def setup_entities(self, platform: str | None = None) -> asyncio.Task[None] | None:
         """Schedule tracked registration independently for every user and platform."""
@@ -660,16 +664,69 @@ class VRChatUserDataEntity(Entity):
         """Initialization."""
         self.user = user
         self._vrchat_added = False
+        self._world_state_task: asyncio.Task[None] | None = None
+        self._waiting_for_world: VRChatWorldData | None = None
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self.user.async_sync_device_parent()
         self.user.async_sync_device_name()
         self._vrchat_added = True
+        self._async_schedule_world_state()
 
     async def async_will_remove_from_hass(self) -> None:
         self._vrchat_added = False
+        if (task := self._world_state_task) is not None:
+            if not task.done() and not task.cancelling():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         await super().async_will_remove_from_hass()
+
+    def async_push_state(self, *, refresh_location: bool) -> None:
+        """Write cached push state; coalesce only asynchronous world waits."""
+        self.async_write_ha_state()
+        if refresh_location:
+            self._async_schedule_world_state()
+
+    def _async_schedule_world_state(self) -> None:
+        if not isinstance(self, VRChatUserLocationEntityMixin):
+            return
+        world = self.user.world or self.user.destination_world
+        if (
+            self.explicit_hidden_location is not None
+            or world is None
+            or world.data is not None
+            or world.task is None
+        ):
+            world = None
+        if (task := self._world_state_task) is not None and not task.done():
+            if world is self._waiting_for_world and not task.cancelling():
+                return
+            # The SDK shields other consumers; only stop this entity's waiter.
+            if not task.cancelling():
+                task.cancel()
+        self._waiting_for_world = world
+        if world is not None:
+            self._world_state_task = (
+                self.user.account.config_entry.async_create_background_task(
+                    self.hass,
+                    self._async_write_after_world(world),
+                    "Update VRChat location after world metadata",
+                    eager_start=False,
+                )
+            )
+
+    async def _async_write_after_world(self, world: VRChatWorldData) -> None:
+        try:
+            await world.get_data()
+            if (
+                self._vrchat_added
+                and not self.user.removing
+                and world is self._waiting_for_world
+            ):
+                self.async_write_ha_state()
+        except Exception:
+            _LOGGER.exception("Unable to update VRChat world metadata")
 
     @property
     def available(self):
