@@ -11,6 +11,14 @@ Unofficial VRChat integration that adds the status of you and your friends to Ho
 
 ## Setup
 
+### Install with Marketplace
+
+On Home Assistant 2026.11 or later, open **Settings → Marketplace → Custom repositories** and add `https://github.com/hi94740/ha-vrchat` as an integration. Connect GitHub first if prompted. Select **Download**, then add **VRChat** from **Settings → Devices & services**.
+
+If you installed VRChat manually, back up Home Assistant, then add the same repository and download the update over your existing install. Do not remove your VRChat config entries. Restart Home Assistant after updating an integration that was already loaded.
+
+### Install manually
+
 1. Download and copy `custom_components/vrchat` folder to `custom_components` folder in your Home Assistant config folder.
 2. Restart Home Assistant.
 3. Click: [![Add Integration](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start?domain=vrchat)

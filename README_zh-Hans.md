@@ -11,6 +11,14 @@
 
 ## 安装和配置
 
+### 通过 Marketplace 安装
+
+Home Assistant 2026.11 或更新版本可在「设置 → Marketplace → 自定义仓库」添加 `https://github.com/hi94740/ha-vrchat`，类别选择「集成」。如果提示连接 GitHub，先完成连接。下载后，在「设置 → 设备与服务」中添加 VRChat。
+
+如果此前是手动安装，先备份 Home Assistant，再添加同一个仓库并直接下载更新，不要删除原有的 VRChat 配置条目。更新已经加载的集成后，请重启 Home Assistant。
+
+### 手动安装
+
 1. 下载并复制 `custom_components/vrchat` 文件夹到 Home Assistant 配置文件夹中的 `custom_components` 目录下。
 2. 重启 Home Assistant。
 3. 点击：[![Add Integration](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start?domain=vrchat)
