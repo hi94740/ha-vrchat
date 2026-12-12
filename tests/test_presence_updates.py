@@ -18,11 +18,16 @@ from custom_components.vrchat.const import CONF_2FA_CODE_ENTITY, USER_AGENT
 from custom_components.vrchat.coordinator import (
     VRChatAccountDataCoordinator,
     VRChatUserDataCoordinator,
+    VRChatUserDataEntity,
 )
-from custom_components.vrchat.image import VRChatUserCurrentAvatarImage
+from custom_components.vrchat.image import (
+    VRChatUserCurrentAvatarImage,
+    VRChatUserLocationImage,
+)
 from custom_components.vrchat.sensor import (
     VRChatUserLocationSensor,
     VRChatUserStateSensor,
+    VRChatUserStatusDescriptionSensor,
 )
 
 
@@ -91,6 +96,26 @@ def test_device_info_does_not_write_bio_as_model() -> None:
 def test_state_sensor_picture_fallback(data: dict, expected: str) -> None:
     """The state sensor uses the best available user picture URL."""
     assert VRChatUserStateSensor(make_user(data)).entity_picture == expected
+
+
+@pytest.mark.parametrize(
+    ("entity_type", "legacy_key", "translation_key"),
+    [
+        (VRChatUserCurrentAvatarImage, "currentAvatarImage", "current_avatar_image"),
+        (VRChatUserLocationImage, "locationImage", "location_image"),
+        (VRChatUserStatusDescriptionSensor, "statusDescription", "status_description"),
+    ],
+)
+def test_translation_keys_preserve_unique_ids(
+    entity_type: type[VRChatUserDataEntity], legacy_key: str, translation_key: str
+) -> None:
+    """Use valid translation keys without changing an existing registry ID."""
+    entity = object.__new__(entity_type)
+    entity.user = make_user({"id": "friend"})
+    identifier = next(iter(entity.device_info["identifiers"]))[1]
+
+    assert entity.translation_key == translation_key
+    assert entity.unique_id == f"vrchat.{legacy_key}.{identifier}"
 
 
 def test_avatar_image_picture_uses_thumbnail_then_full_image() -> None:
@@ -379,7 +404,9 @@ def test_normalized_status_is_a_supported_ha_enum() -> None:
     from custom_components.vrchat.sensor import VRChatUserStatusSensor
 
     state = VRChatUserStatusSensor.get_state_from_user_data
-    assert state({"status": "join_me"}) == "join me"
+    assert state({"status": "join_me"}) == "join_me"
+    assert state({"status": "join me"}) == "join_me"
+    assert state({"status": "ask me"}) == "ask_me"
     assert state({"status": "future_state"}) is None
 
 

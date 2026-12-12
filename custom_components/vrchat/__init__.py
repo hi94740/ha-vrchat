@@ -4,6 +4,7 @@ import logging
 
 from homeassistant.const import CONF_PASSWORD, EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import Event, HomeAssistant
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 from vrchatapi.highlevel import VRChatAPI
 
@@ -13,6 +14,8 @@ from .coordinator import VRChatAccountDataCoordinator, VRChatConfigEntry
 from .store import VRChatAuthCookieStore, get_vrchat_auth_cookie_store
 
 _LOGGER = logging.getLogger(__name__)
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 _PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,

@@ -75,7 +75,7 @@ class VRChatUserStatusSensor(VRChatUserDataSensorEntity):
         """Normalize only the status enumeration, not arbitrary strings."""
         state = super().get_state_from_user_data(user_data, key)
         if isinstance(state, str):
-            normalized = state.replace("_", " ")
+            normalized = state.replace(" ", "_")
             if normalized in VRCHAT_USER_STATUS_OPTIONS:
                 return normalized
         return None

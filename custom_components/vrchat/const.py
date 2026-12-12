@@ -31,14 +31,25 @@ VRCHAT_USER_PAGE_BASE_URL: Final = "https://vrchat.com/home/user/"
 class VRChatUserState(StrEnum):
     """VRChat user state enum."""
 
-    JOIN_ME = "join me"
+    JOIN_ME = "join_me"
     ACTIVE = "active"
-    ASK_ME = "ask me"
+    ASK_ME = "ask_me"
     BUSY = "busy"
     OFFLINE = "offline"
-    # ACTIVE_ON_WEB = "active on web"
-    # ACTIVE_ON_MOBILE = "active on mobile"
-    ACTIVE_ON_WEB_OR_MOBILE = "active on web or mobile"
+    # ACTIVE_ON_WEB = "active_on_web"
+    # ACTIVE_ON_MOBILE = "active_on_mobile"
+    ACTIVE_ON_WEB_OR_MOBILE = "active_on_web_or_mobile"
+
+
+def vrchat_api_status(status: str | None) -> str | None:
+    """Convert Home Assistant options to the VRChat API's status strings."""
+    match status:
+        case VRChatUserState.JOIN_ME:
+            return "join me"
+        case VRChatUserState.ASK_ME:
+            return "ask me"
+        case _:
+            return status
 
 
 VRCHAT_USER_STATUS_ICON_MAP = {

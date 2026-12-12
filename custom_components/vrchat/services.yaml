@@ -10,9 +10,9 @@ update_user_status:
         select:
           translation_key: "user_status"
           options:
-            - "join me"
+            - "join_me"
             - "active"
-            - "ask me"
+            - "ask_me"
             - "busy"
     status_description:
       selector:

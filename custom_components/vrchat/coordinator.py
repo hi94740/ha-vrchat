@@ -745,8 +745,12 @@ class VRChatUserDataEntity(Entity):
 
     @cached_property
     def translation_key(self):
-        """Translation key."""
-        return self.entity_description.key
+        """Return a translation key without changing the entity's unique ID."""
+        return {
+            "currentAvatarImage": "current_avatar_image",
+            "locationImage": "location_image",
+            "statusDescription": "status_description",
+        }.get(self.entity_description.key, self.entity_description.key)
 
     @property
     def icon(self):

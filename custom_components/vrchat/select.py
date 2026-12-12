@@ -16,6 +16,7 @@ from .const import (
     VRCHAT_USER_STATUS_INDICATOR_MAP_NOT_IN_GAME,
     VRCHAT_USER_STATUS_OPTIONS,
     VRChatUserState,
+    vrchat_api_status,
 )
 from .coordinator import VRChatConfigEntry, VRChatUserDataEntity
 from .sensor import VRChatUserStatusSensor
@@ -79,4 +80,4 @@ class VRChatUserStatusSelect(VRChatUserDataSelectEntity):
 
     async def async_select_option(self, option):
         """Update user status."""
-        await self.user.update_user(UpdateUserRequest(status=option))
+        await self.user.update_user(UpdateUserRequest(status=vrchat_api_status(option)))

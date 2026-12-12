@@ -4,8 +4,6 @@ from abc import ABC, abstractmethod
 from collections.abc import Coroutine, Mapping
 from typing import Any
 
-from vrchatapi import UpdateUserRequest
-
 from homeassistant.core import (
     EntityServiceResponse,
     HassJobType,
@@ -15,7 +13,9 @@ from homeassistant.core import (
     callback,
 )
 from homeassistant.helpers.typing import VolSchemaType
+from vrchatapi import UpdateUserRequest
 
+from .const import vrchat_api_status
 from .coordinator import VRChatConfigEntry
 
 
@@ -63,7 +63,7 @@ class VRChatUpdateUserStatusAction(VRChatAction):
         )
         await entry.runtime_data.current_user.update_user(
             UpdateUserRequest(
-                status=data.get("status"),
+                status=vrchat_api_status(data.get("status")),
                 status_description=data.get("status_description"),
             )
         )

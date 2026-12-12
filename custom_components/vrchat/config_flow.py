@@ -184,6 +184,15 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
                 }
             ),
             errors=errors,
+            description_placeholders={
+                "account_conversion_url": (
+                    "https://help.vrchat.com/hc/en-us/articles/"
+                    "360062659053-I-want-to-turn-my-platform-account-through-"
+                    "Steam-Meta-Pico-or-Viveport-into-a-VRChat-account"
+                ),
+                "otp_url": "https://www.home-assistant.io/integrations/otp/",
+                "input_text_url": "https://www.home-assistant.io/integrations/input_text/",
+            },
         )
 
     async def async_step_email_2fa(

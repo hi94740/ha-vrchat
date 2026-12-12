@@ -25,6 +25,21 @@ If you installed VRChat manually, back up Home Assistant, then add the same repo
 Or go to [⚙️ Configuration](https://my.home-assistant.io/redirect/config) > Devices and Services > [🧩 Integrations](https://my.home-assistant.io/redirect/integrations) > [➕ Add Integration](https://my.home-assistant.io/redirect/config_flow_start?domain=vrchat) > 🔍 Search `VRChat`
 4. Follow the instructions to setup your VRChat account.
 
+
+## Upgrading from 1.0.1: status values
+
+The displayed labels, colors, and entity IDs are unchanged. Home Assistant now uses these raw values so it can translate the labels:
+
+| Old value | New value |
+| --- | --- |
+| `join me` | `join_me` |
+| `ask me` | `ask_me` |
+| `active on web or mobile` | `active_on_web_or_mobile` |
+
+Update exact comparisons in state triggers, conditions, templates, and dashboards, including status and location sensors. Update the `option` in any `select.select_option` calls that set VRChat status. Only change matches for these VRChat states, not free-form status descriptions, world names, or raw `vrchat_event` payloads and profile attributes. Other states such as `active`, `busy`, and `offline` are unchanged. The `vrchat.update_user_status` action accepts both old and new values.
+
+For example, change a state trigger from `to: "join me"` to `to: "join_me"`. During a transition, a template can match both with `states('sensor.example_status') in ['join me', 'join_me']`.
+
 ## Entities
 
 | Name | Type | Description | Picture | Attributes | Yourself | Your friends |

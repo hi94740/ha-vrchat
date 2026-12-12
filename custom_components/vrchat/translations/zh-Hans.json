@@ -24,7 +24,7 @@
       },
       "login": {
         "title": "登录",
-        "description": "**不支持**使用第三方账号登录。\n如果您只有平台账号（如 Steam），请参考[此教程](https://help.vrchat.com/hc/en-us/articles/360062659053-I-want-to-turn-my-platform-account-through-Steam-Meta-Pico-or-Viveport-into-a-VRChat-account)将其转换为 VRChat 账号。",
+        "description": "**不支持**使用第三方账号登录。\n如果您只有平台账号（如 Steam），请参考[此教程]({account_conversion_url})将其转换为 VRChat 账号。",
         "data": {
           "username": "用户名/电子邮箱",
           "password": "密码"
@@ -37,7 +37,7 @@
               "proxy": "代理"
             },
             "data_description": {
-              "2fa_code_entity": "一个提供最新 2FA 验证码的实体，用于自动验证。可以是 [OTP 传感器](https://www.home-assistant.io/integrations/otp/) 或是将验证码填入 [文本输入框 (Input text)](https://www.home-assistant.io/integrations/input_text/) 的自定义方案。\n**不适用于**邮件 2FA。"
+              "2fa_code_entity": "一个提供最新 2FA 验证码的实体，用于自动验证。可以是 [OTP 传感器]({otp_url}) 或是将验证码填入 [文本输入框 (Input text)]({input_text_url}) 的自定义方案。\n**不适用于**邮件 2FA。"
             }
           }
         }
@@ -70,7 +70,9 @@
     }
   },
   "exceptions": {
-    "unique_id_mismatch": "用户 ID 与此配置条目的 ID 不匹配。请重新配置并确保账号正确，或添加新条目。\n预期 ID：{expected_id}\n实际 ID：{got_id}"
+    "unique_id_mismatch": {
+      "message": "用户 ID 与此配置条目的 ID 不匹配。请重新配置并确保账号正确，或添加新条目。\n预期 ID：{expected_id}\n实际 ID：{got_id}"
+    }
   },
   "selector": {
     "select_2fa_mode": {
@@ -81,9 +83,9 @@
     },
     "user_status": {
       "options": {
-        "join me": "🔵 欢迎加入",
+        "join_me": "🔵 欢迎加入",
         "active": "🟢 在线",
-        "ask me": "🟠 忙碌",
+        "ask_me": "🟠 忙碌",
         "busy": "🔴 请勿打扰"
       }
     }
@@ -101,27 +103,27 @@
     "sensor": {
       "state": {
         "state": {
-          "join me": "🔵 欢迎加入",
+          "join_me": "🔵 欢迎加入",
           "active": "🟢 在线",
-          "ask me": "🟠 忙碌",
+          "ask_me": "🟠 忙碌",
           "busy": "🔴 请勿打扰",
           "offline": "离线",
-          "active on web": "🌐 网页端在线",
-          "active on mobile": "📱 移动端在线",
-          "active on web or mobile": "📱 网页/移动端"
+          "active_on_web": "🌐 网页端在线",
+          "active_on_mobile": "📱 移动端在线",
+          "active_on_web_or_mobile": "📱 网页/移动端"
         }
       },
       "status": {
         "name": "状态",
         "state": {
-          "join me": "🔵 欢迎加入",
+          "join_me": "🔵 欢迎加入",
           "active": "🟢 在线",
-          "ask me": "🟠 忙碌",
+          "ask_me": "🟠 忙碌",
           "busy": "🔴 请勿打扰",
           "offline": "离线"
         }
       },
-      "statusDescription": {
+      "status_description": {
         "name": "状态描述"
       },
       "location": {
@@ -130,7 +132,7 @@
           "traveling": "跳转中",
           "private": "私密",
           "offline": "离线",
-          "active on web or mobile": "📱 网页/移动端"
+          "active_on_web_or_mobile": "📱 网页/移动端"
         }
       },
       "platform": {
@@ -149,19 +151,19 @@
       "status_select": {
         "name": "状态",
         "state": {
-          "join me": "🔵 欢迎加入",
+          "join_me": "🔵 欢迎加入",
           "active": "🟢 在线",
-          "ask me": "🟠 忙碌",
+          "ask_me": "🟠 忙碌",
           "busy": "🔴 请勿打扰",
           "offline": "离线"
         }
       }
     },
     "image": {
-      "currentAvatarImage": {
+      "current_avatar_image": {
         "name": "当前虚拟形象"
       },
-      "locationImage": {
+      "location_image": {
         "name": "当前位置图片"
       }
     }
@@ -169,6 +171,7 @@
   "services": {
     "update_user_status": {
       "name": "更新 VRChat 状态",
+      "description": "设置所选 VRChat 账号的状态、状态描述，或同时设置两者。",
       "fields": {
         "config_entry_id": {
           "name": "账号"

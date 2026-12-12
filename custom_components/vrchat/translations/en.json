@@ -24,7 +24,7 @@
       },
       "login": {
         "title": "Log in",
-        "description": "Log in with third-party account is **NOT** supported. \nIf you only have a platform account (eg. Steam), check out [this guide](https://help.vrchat.com/hc/en-us/articles/360062659053-I-want-to-turn-my-platform-account-through-Steam-Meta-Pico-or-Viveport-into-a-VRChat-account).",
+        "description": "Log in with third-party account is **NOT** supported. \nIf you only have a platform account (eg. Steam), check out [this guide]({account_conversion_url}).",
         "data": {
           "username": "Username/Email",
           "password": "Password"
@@ -37,7 +37,7 @@
               "proxy": "Proxy"
             },
             "data_description": {
-              "2fa_code_entity": "An entity that holds the latest 2FA code, so you don't have to enter it manually. Can be an [OTP sensor](https://www.home-assistant.io/integrations/otp/) or a custom solution that puts the code in an [Input text](https://www.home-assistant.io/integrations/input_text/).\nDoes **NOT** work for email 2FA."
+              "2fa_code_entity": "An entity that holds the latest 2FA code, so you don't have to enter it manually. Can be an [OTP sensor]({otp_url}) or a custom solution that puts the code in an [Input text]({input_text_url}).\nDoes **NOT** work for email 2FA."
             }
           }
         }
@@ -70,7 +70,9 @@
     }
   },
   "exceptions": {
-    "unique_id_mismatch": "User ID does not match the ID of this config entry. Please reconfigure and make sure the account is correct or add a new entry instead.\nExpected ID: {expected_id}\nGot ID: {got_id}"
+    "unique_id_mismatch": {
+      "message": "User ID does not match the ID of this config entry. Please reconfigure and make sure the account is correct or add a new entry instead.\nExpected ID: {expected_id}\nGot ID: {got_id}"
+    }
   },
   "selector": {
     "select_2fa_mode": {
@@ -81,9 +83,9 @@
     },
     "user_status": {
       "options": {
-        "join me": "🔵 Join me",
+        "join_me": "🔵 Join me",
         "active": "🟢 Online",
-        "ask me": "🟠 Ask me",
+        "ask_me": "🟠 Ask me",
         "busy": "🔴 Busy"
       }
     }
@@ -101,27 +103,27 @@
     "sensor": {
       "state": {
         "state": {
-          "join me": "🔵 Join me",
+          "join_me": "🔵 Join me",
           "active": "🟢 Online",
-          "ask me": "🟠 Ask me",
+          "ask_me": "🟠 Ask me",
           "busy": "🔴 Busy",
           "offline": "Offline",
-          "active on web": "🌐 Active on Web",
-          "active on mobile": "📱 Active on Mobile",
-          "active on web or mobile": "📱 Web/Mobile"
+          "active_on_web": "🌐 Active on Web",
+          "active_on_mobile": "📱 Active on Mobile",
+          "active_on_web_or_mobile": "📱 Web/Mobile"
         }
       },
       "status": {
         "name": "Status",
         "state": {
-          "join me": "🔵 Join me",
+          "join_me": "🔵 Join me",
           "active": "🟢 Online",
-          "ask me": "🟠 Ask me",
+          "ask_me": "🟠 Ask me",
           "busy": "🔴 Busy",
           "offline": "Offline"
         }
       },
-      "statusDescription": {
+      "status_description": {
         "name": "Status description"
       },
       "location": {
@@ -130,7 +132,7 @@
           "traveling": "Traveling",
           "private": "Private",
           "offline": "Offline",
-          "active on web or mobile": "📱 Web/Mobile"
+          "active_on_web_or_mobile": "📱 Web/Mobile"
         }
       },
       "platform": {
@@ -149,19 +151,19 @@
       "status_select": {
         "name": "Status",
         "state": {
-          "join me": "🔵 Join me",
+          "join_me": "🔵 Join me",
           "active": "🟢 Online",
-          "ask me": "🟠 Ask me",
+          "ask_me": "🟠 Ask me",
           "busy": "🔴 Busy",
           "offline": "Offline"
         }
       }
     },
     "image": {
-      "currentAvatarImage": {
+      "current_avatar_image": {
         "name": "Avatar image"
       },
-      "locationImage": {
+      "location_image": {
         "name": "Location image"
       }
     }
@@ -169,6 +171,7 @@
   "services": {
     "update_user_status": {
       "name": "Update VRChat status",
+      "description": "Set the selected VRChat account’s status, status description, or both.",
       "fields": {
         "config_entry_id": {
           "name": "Account"

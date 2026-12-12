@@ -25,6 +25,21 @@ Home Assistant 2026.11 或更新版本可在「设置 → Marketplace → 自定
 或前往 [⚙️ 配置](https://my.home-assistant.io/redirect/config) > 设备与服务 > [🧩 集成](https://my.home-assistant.io/redirect/integrations) > [➕ 添加集成](https://my.home-assistant.io/redirect/config_flow_start?domain=vrchat) > 🔍 搜索 `VRChat`
 4. 跟随指引设置你的 VRChat 账号。
 
+
+## 从 1.0.1 升级：状态值迁移
+
+界面显示的文字、颜色和实体 ID 不变。为了让 Home Assistant 能翻译状态，以下原始状态值改用下划线：
+
+| 旧值 | 新值 |
+| --- | --- |
+| `join me` | `join_me` |
+| `ask me` | `ask_me` |
+| `active on web or mobile` | `active_on_web_or_mobile` |
+
+请检查状态和位置实体在触发器、条件、模板和仪表盘中的精确匹配，也要更新 `select.select_option` 用于设置 VRChat 状态的 `option`。只改这些 VRChat 状态的匹配值，不要替换自填的状态描述、世界名称、原始 `vrchat_event` 负载或用户资料属性。`active`、`busy` 和 `offline` 等其余值不变。`vrchat.update_user_status` 动作仍同时接受新旧值。
+
+例如将状态触发器的 `to: "join me"` 改为 `to: "join_me"`。过渡期也可以用 `states('sensor.example_status') in ['join me', 'join_me']` 同时匹配新旧状态。
+
 ## 实体
 
 | 名称 | 类型 | 描述 | 图片 | 属性 | 本人 | 好友 |
