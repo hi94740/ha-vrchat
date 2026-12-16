@@ -425,3 +425,27 @@ async def test_cancelled_config_flow_closes_temporary_client() -> None:
 
     api.close.assert_awaited_once_with()
     assert flow.api is None
+
+
+async def test_location_only_friend_online_does_not_report_stale_offline():
+    """An online event gives location, not a replacement profile status."""
+    from custom_components.vrchat.binary_sensor import VRChatUserIsInGameBinarySensor
+
+    api = MagicMock(get_world=AsyncMock(), close=AsyncMock())
+    account = VRChatAccount(api, "self")
+    try:
+        account.worlds.get("wrld_test", {"id": "wrld_test", "name": "World"})
+        friend = account.set_user({"id": "friend", "displayName": "Friend", "status": "offline", "location": "offline"})
+        await account.handle_event(
+            VRChatEvent("friend-online", {"userId": "friend", "location": "wrld_test:42"})
+        )
+        assert VRChatUserIsInGameBinarySensor.get_state_from_user_data(friend.data) is True
+        assert VRChatUserStateSensor.get_state_from_user_data(friend.data) is None
+        assert VRChatUserLocationSensor(make_user(friend.data, world=friend.world)).native_value == "World"
+        await account.handle_event(
+            VRChatEvent("user-update", {"userId": "friend", "user": {"status": "ask me"}})
+        )
+        assert VRChatUserStateSensor.get_state_from_user_data(friend.data) == "ask_me"
+        assert friend.data["location"] == "wrld_test:42"
+    finally:
+        await account.close()
