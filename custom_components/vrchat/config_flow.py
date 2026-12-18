@@ -45,6 +45,20 @@ from .store import (
 from .utils import async_finish_task
 
 
+def _auth_error_key(
+    error: vrchatapi.exceptions.ApiException, *, method: str = "login"
+) -> str:
+    """Return a translated key, never a server-provided message."""
+    status = error.status
+    if status == 429:
+        return "rate_limited"
+    if method == "2fa" and status in (400, 401, 403, 422):
+        return "invalid_2fa"
+    if status == 401 or isinstance(error, vrchatapi.exceptions.UnauthorizedException):
+        return "invalid_cookie" if method == "cookie" else "invalid_auth"
+    return "unknown"
+
+
 class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for VRChat."""
 
@@ -122,17 +136,17 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
                 if error.challenge is TwoFactorAuthChallenge.TOTP:
                     if CONF_2FA_CODE_ENTITY not in config:
                         return await self.async_step_2fa()
+                    method = "2fa"
                     try:
                         await self.api.verify2_fa(
                             self.hass.states.get(config[CONF_2FA_CODE_ENTITY]).state
                         )
+                        method = "login"
                         return await self.authenticate()
-                    except vrchatapi.exceptions.ApiException as e:
-                        errors = {"base": e.reason}
-            except vrchatapi.exceptions.UnauthorizedException as e:
-                errors = {"base": e.reason}
-            except vrchatapi.exceptions.ApiException as e:
-                errors = {"base": e.reason}
+                    except vrchatapi.exceptions.ApiException as error:
+                        errors = {"base": _auth_error_key(error, method=method)}
+            except vrchatapi.exceptions.ApiException as error:
+                errors = {"base": _auth_error_key(error)}
 
         entry = self.entry
 
@@ -203,12 +217,14 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] | None = None
 
         if form_data is not None:
+            method = "2fa"
             try:
                 code = form_data[CONF_EMAIL_2FA_CODE]
                 await self.api.verify2_fa_email_code(code)
+                method = "login"
                 return await self.authenticate()
-            except vrchatapi.exceptions.ApiException as e:
-                errors = {"base": e.reason}
+            except vrchatapi.exceptions.ApiException as error:
+                errors = {"base": _auth_error_key(error, method=method)}
 
         return self.async_show_form(
             step_id="email_2fa",
@@ -231,12 +247,14 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] | None = None
 
         if form_data is not None:
+            method = "2fa"
             try:
                 code = form_data[CONF_2FA_CODE]
                 await self.api.verify2_fa(code)
+                method = "login"
                 return await self.authenticate()
-            except vrchatapi.exceptions.ApiException as e:
-                errors = {"base": e.reason}
+            except vrchatapi.exceptions.ApiException as error:
+                errors = {"base": _auth_error_key(error, method=method)}
 
         return self.async_show_form(
             step_id="2fa",
@@ -266,8 +284,8 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
 
             try:
                 return await self.authenticate()
-            except vrchatapi.exceptions.ApiException as e:
-                errors = {"base": e.reason}
+            except vrchatapi.exceptions.ApiException as error:
+                errors = {"base": _auth_error_key(error, method="cookie")}
 
         entry = self.entry
 

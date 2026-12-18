@@ -8,6 +8,11 @@
       "unique_id_mismatch": "您刚才认证的 VRChat 账号用户 ID 与此配置条目的 ID 不匹配。请确保使用正确的账号，或将其作为新账号添加。"
     },
     "error": {
+      "invalid_auth": "用户名、密码或会话无效。",
+      "invalid_cookie": "会话 Cookie 无效或已过期。",
+      "invalid_2fa": "验证码无效或已过期。",
+      "rate_limited": "请求过多，请稍后重试。",
+      "unknown": "发生意外错误。",
       "unique_id_mismatch": "用户 ID 与此配置条目的 ID 不匹配。请重新配置并确保账号正确，或添加新条目。\n预期 ID：{expected_id}\n实际 ID：{got_id}"
     },
     "step": {

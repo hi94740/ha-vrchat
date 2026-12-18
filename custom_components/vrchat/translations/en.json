@@ -8,6 +8,11 @@
       "unique_id_mismatch": "The user ID of the VRChat account you just authenticated does not match the ID of this config entry. Please make sure you are using the correct account or add as a new account instead."
     },
     "error": {
+      "invalid_auth": "Invalid username, password, or session.",
+      "invalid_cookie": "The session cookies are invalid or have expired.",
+      "invalid_2fa": "The verification code is invalid or has expired.",
+      "rate_limited": "Too many requests. Please try again later.",
+      "unknown": "An unexpected error occurred.",
       "unique_id_mismatch": "User ID does not match the ID of this config entry. Please reconfigure and make sure the account is correct or add a new entry instead.\nExpected ID: {expected_id}\nGot ID: {got_id}"
     },
     "step": {

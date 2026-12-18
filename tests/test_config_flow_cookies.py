@@ -675,7 +675,7 @@ async def test_cookie_form_masks_and_never_suggests_secrets(
         result = await flow.async_step_enter_cookies(
             sent.copy() if invalid_submission else None
         )
-        assert result["errors"] == ({"base": "bad"} if invalid_submission else None)
+        assert result["errors"] == ({"base": "unknown"} if invalid_submission else None)
         if invalid_submission:
             assert flow.api.cookie == sent
         serialized = FlowManagerIndexView(None)._prepare_result_json(result)[
@@ -689,5 +689,52 @@ async def test_cookie_form_masks_and_never_suggests_secrets(
             secret not in json.dumps(serialized)
             for secret in [*sent.values(), *stored.values()]
         )
+    finally:
+        await flow.close_api()
+
+
+@pytest.mark.parametrize(
+    ("step", "form", "status", "key"),
+    [
+        ("login", {"username": "user", "password": "password"}, 401, "invalid_auth"),
+        ("login", {"username": "user", "password": "password"}, 429, "rate_limited"),
+        ("2fa", {"2fa_code": "000000"}, 400, "invalid_2fa"),
+        ("email_2fa", {"email_2fa_code": "000000"}, 422, "invalid_2fa"),
+        ("enter_cookies", {"auth": "dummy"}, 401, "invalid_cookie"),
+        ("enter_cookies", {"auth": "dummy"}, 503, "unknown"),
+    ],
+)
+async def test_auth_errors_render_only_localized_keys(
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+    form: dict[str, str],
+    status: int,
+    key: str,
+) -> None:
+    """Never expose API reason strings in the form."""
+    import json
+    from pathlib import Path
+
+    from vrchatapi.exceptions import ApiException
+
+    error = ApiException(status=status, reason="raw server detail")
+    flow = VRChatConfigFlow()
+    flow.context = {}
+    api = SimpleNamespace(
+        close=AsyncMock(),
+        verify2_fa=AsyncMock(side_effect=error),
+        verify2_fa_email_code=AsyncMock(side_effect=error),
+    )
+    monkeypatch.setattr(config_flow_module, "VRChatAPI", lambda *_a, **_kw: api)
+    monkeypatch.setattr(flow, "authenticate", AsyncMock(side_effect=error))
+    await flow.set_api(api)
+    try:
+        assert (await getattr(flow, f"async_step_{step}")(form))["errors"] == {
+            "base": key
+        }
+        translations = Path(config_flow_module.__file__).parent / "translations"
+        for lang in ("en", "zh-Hans"):
+            strings = json.loads((translations / f"{lang}.json").read_text())
+            assert strings["config"]["error"][key]
     finally:
         await flow.close_api()
