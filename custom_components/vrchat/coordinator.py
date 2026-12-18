@@ -47,6 +47,7 @@ from .const import (
     VRCHAT_USER_PAGE_BASE_URL,
     WEBSOCKET_INACTIVE_TIMEOUT_SECOND,
 )
+from .public_profile import public_event_content, public_profile
 from .store import InitialCurrentUserData, get_vrchat_auth_cookie_store
 from .utils import async_finish_task
 
@@ -361,7 +362,7 @@ class VRChatAccountDataCoordinator:
             else:
                 data["type"] = event.type or "unknown"
                 if event.content is not None or "content" in data:
-                    data["content"] = event.content
+                    data["content"] = public_event_content(data["type"], event.content)
             data["account_id"] = self.config_entry.unique_id
             data["config_entry_id"] = self.config_entry.entry_id
             content = data.get("content")
@@ -371,7 +372,7 @@ class VRChatAccountDataCoordinator:
                 and old_user is not None
             ):
                 data["old_user"] = {
-                    **old_user,
+                    **public_profile(old_user),
                     "friend_of": self.config_entry.unique_id,
                 }
                 if (user := self.users.get(user_id)) is not None and (

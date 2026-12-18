@@ -33,6 +33,7 @@ from .coordinator import (
     VRChatUserDataEntity,
     VRChatUserLocationEntityMixin,
 )
+from .public_profile import public_profile
 
 
 async def async_setup_entry(
@@ -158,7 +159,10 @@ class VRChatUserStateSensor(VRChatUserDataSensorEntity):
     @property
     def extra_state_attributes(self):
         """User data."""
-        return self.user.data
+        return {
+            **public_profile(self.user.data),
+            "friend_of": self.user.account.config_entry.unique_id,
+        }
 
 
 class VRChatUserLocationSensor(

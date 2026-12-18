@@ -636,3 +636,58 @@ async def test_cancelled_reconfigure_drains_old_writes_without_committing(
 
     await asyncio.gather(*flow.hass.recovery_tasks)
     flow.hass.config_entries.async_reload.assert_awaited_once_with("entry")
+
+
+@pytest.mark.parametrize("existing_entry", [False, True])
+@pytest.mark.parametrize("invalid_submission", [False, True])
+async def test_cookie_form_masks_and_never_suggests_secrets(
+    monkeypatch: pytest.MonkeyPatch, existing_entry: bool, invalid_submission: bool
+) -> None:
+    """HA's serialized form must never contain stored or just-submitted cookies."""
+    import json
+
+    import vrchatapi.exceptions
+    from homeassistant.helpers.data_entry_flow import FlowManagerIndexView
+
+    sent = {"auth": "submitted-auth", "twoFactorAuth": "submitted-2fa"}
+    stored = {"auth": "stored-auth", "twoFactorAuth": "stored-2fa"}
+    flow = VRChatConfigFlow()
+    monkeypatch.setattr(
+        VRChatConfigFlow,
+        "entry",
+        property(
+            lambda _: (
+                SimpleNamespace(
+                    data={},
+                    runtime_data=SimpleNamespace(api=SimpleNamespace(cookie=stored)),
+                )
+                if existing_entry
+                else None
+            )
+        ),
+    )
+    authenticate = AsyncMock(
+        side_effect=vrchatapi.exceptions.ApiException(reason="bad")
+    )
+    monkeypatch.setattr(flow, "authenticate", authenticate)
+
+    try:
+        result = await flow.async_step_enter_cookies(
+            sent.copy() if invalid_submission else None
+        )
+        assert result["errors"] == ({"base": "bad"} if invalid_submission else None)
+        if invalid_submission:
+            assert flow.api.cookie == sent
+        serialized = FlowManagerIndexView(None)._prepare_result_json(result)[
+            "data_schema"
+        ]
+        fields = {field["name"]: field for field in serialized}
+        for key in sent:
+            assert fields[key]["selector"]["text"]["type"] == "password"
+            assert fields[key]["required"] == (key == "auth")
+        assert all(
+            secret not in json.dumps(serialized)
+            for secret in [*sent.values(), *stored.values()]
+        )
+    finally:
+        await flow.close_api()

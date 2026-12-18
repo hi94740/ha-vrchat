@@ -256,7 +256,6 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Step to manually enter auth cookies."""
         options: VRChatConfigData | None = None
-        cookie: VRChatAuthCookie | None = None
         errors: dict[str, str] | None = None
 
         if form_data is not None:
@@ -272,9 +271,6 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
 
         entry = self.entry
 
-        if cookie is None:
-            cookie = entry.runtime_data.api.cookie if entry is not None else {}
-
         if options is None:
             options = (
                 {CONF_PROXY: entry.data.get(CONF_PROXY)} if entry is not None else {}
@@ -284,14 +280,12 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="enter_cookies",
             data_schema=vol.Schema(
                 {
-                    vol.Required(
-                        CONF_COOKIE_AUTH,
-                        description={"suggested_value": cookie.get(CONF_COOKIE_AUTH)},
-                    ): str,
-                    vol.Optional(
-                        CONF_COOKIE_2FA,
-                        description={"suggested_value": cookie.get(CONF_COOKIE_2FA)},
-                    ): str,
+                    vol.Required(CONF_COOKIE_AUTH): TextSelector(
+                        TextSelectorConfig(type=TextSelectorType.PASSWORD)
+                    ),
+                    vol.Optional(CONF_COOKIE_2FA): TextSelector(
+                        TextSelectorConfig(type=TextSelectorType.PASSWORD)
+                    ),
                     vol.Optional(CONF_OPTIONS): section(
                         vol.Schema(
                             schema_proxy(suggested_value=options.get(CONF_PROXY))

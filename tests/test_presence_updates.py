@@ -435,17 +435,100 @@ async def test_location_only_friend_online_does_not_report_stale_offline():
     account = VRChatAccount(api, "self")
     try:
         account.worlds.get("wrld_test", {"id": "wrld_test", "name": "World"})
-        friend = account.set_user({"id": "friend", "displayName": "Friend", "status": "offline", "location": "offline"})
-        await account.handle_event(
-            VRChatEvent("friend-online", {"userId": "friend", "location": "wrld_test:42"})
+        friend = account.set_user(
+            {
+                "id": "friend",
+                "displayName": "Friend",
+                "status": "offline",
+                "location": "offline",
+            }
         )
-        assert VRChatUserIsInGameBinarySensor.get_state_from_user_data(friend.data) is True
-        assert VRChatUserStateSensor.get_state_from_user_data(friend.data) is None
-        assert VRChatUserLocationSensor(make_user(friend.data, world=friend.world)).native_value == "World"
         await account.handle_event(
-            VRChatEvent("user-update", {"userId": "friend", "user": {"status": "ask me"}})
+            VRChatEvent(
+                "friend-online", {"userId": "friend", "location": "wrld_test:42"}
+            )
+        )
+        assert (
+            VRChatUserIsInGameBinarySensor.get_state_from_user_data(friend.data) is True
+        )
+        assert VRChatUserStateSensor.get_state_from_user_data(friend.data) is None
+        assert (
+            VRChatUserLocationSensor(
+                make_user(friend.data, world=friend.world)
+            ).native_value
+            == "World"
+        )
+        await account.handle_event(
+            VRChatEvent(
+                "user-update", {"userId": "friend", "user": {"status": "ask me"}}
+            )
         )
         assert VRChatUserStateSensor.get_state_from_user_data(friend.data) == "ask_me"
         assert friend.data["location"] == "wrld_test:42"
     finally:
         await account.close()
+
+
+PRIVATE_PROFILE_FIELDS = {
+    "authToken": "synthetic-token",
+    "obfuscatedEmail": "synthetic-email",
+    "obfuscatedPendingEmail": "synthetic-pending-email",
+    "steamId": "synthetic-steam",
+    "oculusId": "synthetic-oculus",
+    "picoId": "synthetic-pico",
+    "googleId": "synthetic-google",
+    "appleId": "synthetic-apple",
+    "discordId": "synthetic-discord",
+    "discordDetails": {"synthetic": "account"},
+    "friends": ["synthetic-friend"],
+    "onlineFriends": ["synthetic-online-friend"],
+    "presence": {"synthetic": "presence"},
+    "location": "synthetic-private-location",
+    "futureNewSDKField": ["synthetic-new"],
+    "bio": {"synthetic": "not a string"},
+}
+
+
+@pytest.mark.parametrize("user_id", ["self", "friend"])
+def test_ha_state_exposes_only_public_profile_fields(user_id: str) -> None:
+    """State snapshots omit private data without changing the internal profile."""
+    profile = {
+        "id": user_id,
+        "displayName": "Example",
+        "status": "active",
+        **PRIVATE_PROFILE_FIELDS,
+    }
+    user = make_user(profile)
+    assert VRChatUserStateSensor(user).extra_state_attributes == {
+        "id": user_id,
+        "displayName": "Example",
+        "status": "active",
+        "friend_of": "self",
+    }
+    assert user.data["authToken"] == "synthetic-token"
+
+
+def test_pipeline_user_update_projects_current_and_previous_profiles() -> None:
+    """No private status attributes are forwarded or persisted on the HA bus."""
+    coordinator = object.__new__(VRChatAccountDataCoordinator)
+    coordinator.config_entry = SimpleNamespace(unique_id="self", entry_id="entry")
+    fire = MagicMock()
+    coordinator.hass = SimpleNamespace(bus=SimpleNamespace(async_fire=fire))
+    coordinator.users = {"self": make_user({"id": "self"})}
+    current = {"id": "self", "displayName": "New", **PRIVATE_PROFILE_FIELDS}
+    previous = {"id": "self", "displayName": "Old", **PRIVATE_PROFILE_FIELDS}
+    content = {"userId": "self", "user": current, **PRIVATE_PROFILE_FIELDS}
+    raw = json.dumps({"type": "user-update", "content": json.dumps(content)})
+    coordinator._pipeline_event(VRChatEvent("user-update", content, raw=raw), previous)
+
+    event_type, data = fire.call_args.args
+    assert event_type == "vrchat_event"
+    assert data == {
+        "type": "user-update",
+        "content": {"userId": "self", "user": {"id": "self", "displayName": "New"}},
+        "old_user": {"id": "self", "displayName": "Old", "friend_of": "self"},
+        "account_id": "self",
+        "config_entry_id": "entry",
+        "device_id": "device",
+    }
+    assert current["authToken"] == previous["authToken"] == "synthetic-token"

@@ -21,9 +21,7 @@ CONF_EMAIL_2FA_CODE: Final = "email_2fa_code"
 CONF_COOKIE_AUTH: Final = "auth"
 CONF_COOKIE_2FA: Final = "twoFactorAuth"
 
-USER_AGENT: Final = (
-    f"HomeAssistant/{__version__} https://github.com/home-assistant/core"
-)
+USER_AGENT: Final = f"HomeAssistant/{__version__} https://github.com/hi94740/ha-vrchat"
 
 VRCHAT_USER_PAGE_BASE_URL: Final = "https://vrchat.com/home/user/"
 
