@@ -13,7 +13,7 @@
   "iot_class": "cloud_push",
   "issue_tracker": "https://github.com/hi94740/ha-vrchat/issues",
   "requirements": [
-    "vrchatapi-async==1.24.0"
+    "vrchatapi-async==1.24.0.post1"
   ],
-  "version": "1.0.4"
+  "version": "1.0.5"
 }
