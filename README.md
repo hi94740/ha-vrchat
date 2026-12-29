@@ -13,9 +13,11 @@ Unofficial VRChat integration that adds the status of you and your friends to Ho
 
 ### Install with Marketplace
 
-On Home Assistant 2026.11 or later, open **Settings → Marketplace → Custom repositories** and add `https://github.com/hi94740/ha-vrchat` as an integration. Connect GitHub first if prompted. Select **Download**, then add **VRChat** from **Settings → Devices & services**.
+On Home Assistant 2026.11 or later, open **Settings → Marketplace**, select **Browse**, and search for **VRChat**. Open the integration by `hi94740`, select **Install**, and connect GitHub if prompted. Then add **VRChat** from **Settings → Devices & services**.
 
-If you installed VRChat manually, back up Home Assistant, then add the same repository and download the update over your existing install. Do not remove your VRChat config entries. Restart Home Assistant after updating an integration that was already loaded.
+If it does not appear in the search results, use **Add from link** (or **Custom repositories** in older Marketplace interfaces) and enter `https://github.com/hi94740/ha-vrchat` as an integration.
+
+If you installed VRChat manually, back up Home Assistant, then find the same integration in Marketplace and install the update over your existing installation. Do not remove your VRChat config entries. Restart Home Assistant after updating an integration that was already loaded.
 
 ### Install manually
 
@@ -49,7 +51,7 @@ For example, change a state trigger from `to: "join me"` to `to: "join_me"`. Dur
 | Status description | Sensor | User-defined status text. This sensor will not be added if the user does not have a status description. If you want to change your status description in Home Assistant, use the [Update VRChat status action](#update-vrchat-status-vrchatupdate_user_status). ||| ✔️* | ✔️* |
 | In-game presence | Binary sensor | Shows whether the user is logged into the game client or not. ||| ✔️ | ✔️ |
 | Location | Sensor | Mostly aligns with the VRChat website. Except it also shows if the user is active on web/mobile or not when user is not in game. | If the user is in a non-private world, shows the world's thumbnail. | If the user is in a non-private world, shows the world's [details](https://vrchat.community/reference/get-world). | ✔️ | ✔️ |
-| (User) | Sensor | A sensor with the user's display name as its name, summarizing the above user status and in-game presence. Shows the user's status if the user is in game, and whether the user is active on web/mobile if not in game. | Shows the user's icon/pfp, with avatar image as fallback. | Shows the user's [info](https://vrchat.community/reference/get-user). *Additional attribute:* `friend_of`: ID of the account that have this friend. Useful when you have multiple accounts that have the same friends or are friends of each other. | ✔️ | ✔️ |
+| (User) | Sensor | A sensor with the user's display name as its name, summarizing the above user status and in-game presence. Shows the user's status if the user is in game, and whether the user is active on web/mobile if not in game. | Shows the user's icon/pfp, with avatar image as fallback. | Shows a selected set of [public profile fields](https://vrchat.community/reference/get-user), not the complete account object. *Additional attribute:* `friend_of`: ID of the account that have this friend. Useful when you have multiple accounts that have the same friends or are friends of each other. | ✔️ | ✔️ |
 | Avatar image | Image |||| ✔️ | ✔️ |
 | Location image | Image |||| ✔️ | ✔️ |
 
@@ -82,13 +84,13 @@ All [VRChat websocket events](https://vrchat.community/websocket) is forwarded t
 * `account_id`: ID of the VRChat account that is emitting this event.
 * `config_entry_id`: ID of the config entry that is emitting this event.
 * `device_id`: If the event is related to a user, this field is set to the ID of the device representing the user.
-* `old_user`: If the event is related to a user, this field is set to the [user info](https://vrchat.community/reference/get-user) before this event.
+* `old_user`: If the event is related to a user, this field contains the selected [public profile fields](https://vrchat.community/reference/get-user) before this event.
 
 #### Modified fields
 
 * `type`: If the original message does not have this field, it will be set to `error` if the event is an error message (have `err` field), or `unknown` for all other cases.
 
-* `content`: If this field is a json string in the original message, it will be decoded. The decoded content is also modified. See below for details.
+* `content`: If this field is a json string in the original message, it will be decoded. The decoded content is also modified. User profile fields in friend events, user-update events, and nested `user` objects use a public-profile allowlist rather than the raw account object. Friend-event routing and location metadata are retained. For location-based templates, prefer the dedicated Location sensor. Upgrading does not remove previously recorded data. See below for additional fields.
 
 #### Modification to `content`
 
