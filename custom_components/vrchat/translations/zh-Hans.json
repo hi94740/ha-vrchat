@@ -94,13 +94,13 @@
       "message": "账号 {config_entry_title} 认证失败，请重新认证。"
     },
     "auto_2fa_auth_failed": {
-      "message": "账号 {config_entry_title} 自动双重认证失败，请检查 {2fa_code_entity} 提供的验证码。"
+      "message": "账号 {config_entry_title} 自动双重认证失败，请检查 {totp_code_entity} 提供的验证码。"
     },
     "setup_failed": {
       "message": "无法设置 VRChat 账号 {config_entry_title}，Home Assistant 将重试。"
     },
     "auto_2fa_not_ready": {
-      "message": "正在等待 {2fa_code_entity} 提供六位验证码。"
+      "message": "正在等待 {totp_code_entity} 提供六位验证码。"
     },
     "invalid_account": {
       "message": "请选择有效的 VRChat 账号。"

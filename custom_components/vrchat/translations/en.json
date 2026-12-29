@@ -94,13 +94,13 @@
       "message": "Authentication failed for {config_entry_title}. Please reauthenticate."
     },
     "auto_2fa_auth_failed": {
-      "message": "Automatic two-factor authentication failed for {config_entry_title}. Check the verification code provided by {2fa_code_entity}."
+      "message": "Automatic two-factor authentication failed for {config_entry_title}. Check the verification code provided by {totp_code_entity}."
     },
     "setup_failed": {
       "message": "Unable to set up VRChat account {config_entry_title}. Home Assistant will retry."
     },
     "auto_2fa_not_ready": {
-      "message": "Waiting for a six-digit verification code from {2fa_code_entity}."
+      "message": "Waiting for a six-digit verification code from {totp_code_entity}."
     },
     "invalid_account": {
       "message": "Select a valid VRChat account."

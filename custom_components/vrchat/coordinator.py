@@ -151,7 +151,7 @@ class VRChatAccountDataCoordinator:
                     self.config_entry,
                     translation_key="auto_2fa_auth_failed",
                     translation_placeholders={
-                        "2fa_code_entity": self.code_entity_id or ""
+                        "totp_code_entity": self.code_entity_id or ""
                     },
                 ) from None
             raise
@@ -681,7 +681,7 @@ class VRChatAutomaticCodeNotReady(ConfigEntryNotReady):
         super().__init__(
             translation_domain=DOMAIN,
             translation_key="auto_2fa_not_ready",
-            translation_placeholders={"2fa_code_entity": entity_id},
+            translation_placeholders={"totp_code_entity": entity_id},
         )
 
 

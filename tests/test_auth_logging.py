@@ -63,6 +63,7 @@ async def test_invalid_automatic_code_does_not_chain_sdk_response():
 def test_auth_and_setup_error_translations(lang):
     """Reviewer-requested exception keys have all matching placeholders."""
     import json
+    import re
     from pathlib import Path
     import string
 
@@ -70,7 +71,8 @@ def test_auth_and_setup_error_translations(lang):
     strings = json.loads((base / f"{lang}.json").read_text())["exceptions"]
     expected = {
         "auth_failed": {"config_entry_title"},
-        "auto_2fa_auth_failed": {"config_entry_title", "2fa_code_entity"},
+        "auto_2fa_auth_failed": {"config_entry_title", "totp_code_entity"},
+        "auto_2fa_not_ready": {"totp_code_entity"},
         "setup_failed": {"config_entry_title"},
     }
     for key, placeholders in expected.items():
@@ -80,3 +82,4 @@ def test_auth_and_setup_error_translations(lang):
             if name is not None
         }
         assert fields == placeholders
+        assert all(re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", field) for field in fields)
