@@ -139,19 +139,21 @@ class VRChatAccountDataCoordinator:
                 or (code_entity := self.code_entity) is None
             ):
                 raise
-            try:
-                await api.verify2_fa(code_entity.state)
-            except vrchatapi.exceptions.ApiException as auth_error:
-                if auth_error.status in (400, 401):
-                    raise VRChatAccountAuthFailed(
-                        self.config_entry,
-                        translation_key="auto_2fa_auth_failed",
-                        translation_placeholders={
-                            "2fa_code_entity": self.code_entity_id or ""
-                        },
-                    ) from auth_error
-                raise
-            return await api.get_current_user()
+        # Do not retain the challenge response (which can issue cookies) in
+        # the exception context of verification or the subsequent user request.
+        try:
+            await api.verify2_fa(code_entity.state)
+        except vrchatapi.exceptions.ApiException as auth_error:
+            if auth_error.status in (400, 401):
+                raise VRChatAccountAuthFailed(
+                    self.config_entry,
+                    translation_key="auto_2fa_auth_failed",
+                    translation_placeholders={
+                        "2fa_code_entity": self.code_entity_id or ""
+                    },
+                ) from None
+            raise
+        return await api.get_current_user()
 
     def _new_client(self, api: VRChatAPI, *, notify: bool = True) -> VRChatAccount:
         assert self.config_entry.unique_id is not None
@@ -191,9 +193,9 @@ class VRChatAccountDataCoordinator:
         except (ConfigEntryAuthFailed, ConfigEntryNotReady, ConfigEntryError):
             await self.client.close()
             raise
-        except UnauthorizedException as error:
+        except UnauthorizedException:
             await self.client.close()
-            raise VRChatAccountAuthFailed(self.config_entry) from error
+            raise VRChatAccountAuthFailed(self.config_entry) from None
         except AccountIdMismatch as error:
             await self.client.close()
             raise ConfigEntryError(
@@ -270,7 +272,7 @@ class VRChatAccountDataCoordinator:
                     user.async_update_entities(force_refresh=available)
 
     def _auth_error(self, error: Exception) -> None:
-        _LOGGER.error("VRChat authentication expired: %s", error)
+        _LOGGER.error("VRChat authentication expired")
         if self.auto_restart and (self._auth_task is None or self._auth_task.done()):
             self._auth_task = self.hass.async_create_task(self._reauthenticate())
 
