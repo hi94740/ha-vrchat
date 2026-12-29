@@ -2,6 +2,7 @@
 
 import asyncio
 from typing import Any, Final
+from urllib.parse import urlsplit
 
 import voluptuous as vol
 import vrchatapi.exceptions
@@ -11,6 +12,7 @@ from homeassistant.core import callback
 from homeassistant.data_entry_flow import section
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.selector import (
+    BooleanSelector,
     EntityFilterSelectorConfig,
     EntitySelector,
     EntitySelectorConfig,
@@ -43,6 +45,8 @@ from .store import (
     get_vrchat_auth_cookie_store,
 )
 from .utils import async_finish_task
+
+CONF_CLEAR_SAVED_PROXY: Final = "clear_saved_proxy"
 
 
 def _auth_error_key(
@@ -121,37 +125,49 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
         config: VRChatConfigData | None = None
         errors: dict[str, str] | None = None
 
+        entry = self.entry
+        stored = entry.data if entry is not None else {}
         if form_data is not None:
             config = remove_options_from_dict(form_data)
-            if CONF_OPTIONS in form_data:
-                config.update(form_data[CONF_OPTIONS])
+            config.update(restore_proxy(form_data.get(CONF_OPTIONS, {}), stored))
+            if not config.get(CONF_PASSWORD):
+                if (
+                    config.get(CONF_USERNAME) == stored.get(CONF_USERNAME)
+                    and stored.get(CONF_PASSWORD)
+                ):
+                    config[CONF_PASSWORD] = stored[CONF_PASSWORD]
+                else:
+                    errors = {CONF_PASSWORD: "password_required"}
 
-            await self.set_api(VRChatAPI(config, user_agent=USER_AGENT))
+            if errors is None:
+                await self.set_api(VRChatAPI(config, user_agent=USER_AGENT))
 
-            try:
-                return await self.authenticate()
-            except TwoFactorAuthRequired as error:
-                if error.challenge is TwoFactorAuthChallenge.EMAIL_OTP:
-                    return await self.async_step_email_2fa()
-                if error.challenge is TwoFactorAuthChallenge.TOTP:
-                    if CONF_2FA_CODE_ENTITY not in config:
-                        return await self.async_step_2fa()
-                    method = "2fa"
-                    try:
-                        await self.api.verify2_fa(
-                            self.hass.states.get(config[CONF_2FA_CODE_ENTITY]).state
-                        )
-                        method = "login"
-                        return await self.authenticate()
-                    except vrchatapi.exceptions.ApiException as error:
-                        errors = {"base": _auth_error_key(error, method=method)}
-            except vrchatapi.exceptions.ApiException as error:
-                errors = {"base": _auth_error_key(error)}
-
-        entry = self.entry
+                try:
+                    return await self.authenticate()
+                except TwoFactorAuthRequired as error:
+                    if error.challenge is TwoFactorAuthChallenge.EMAIL_OTP:
+                        return await self.async_step_email_2fa()
+                    if error.challenge is TwoFactorAuthChallenge.TOTP:
+                        if CONF_2FA_CODE_ENTITY not in config:
+                            return await self.async_step_2fa()
+                        method = "2fa"
+                        try:
+                            await self.api.verify2_fa(
+                                self.hass.states.get(config[CONF_2FA_CODE_ENTITY]).state
+                            )
+                            method = "login"
+                            return await self.authenticate()
+                        except vrchatapi.exceptions.ApiException as error:
+                            errors = {"base": _auth_error_key(error, method=method)}
+                except vrchatapi.exceptions.ApiException as error:
+                    errors = {"base": _auth_error_key(error)}
 
         if config is None:
-            config = entry.data if entry is not None else {}
+            config = stored
+        password_optional = bool(
+            stored.get(CONF_PASSWORD)
+            and config.get(CONF_USERNAME) == stored.get(CONF_USERNAME)
+        )
 
         return self.async_show_form(
             step_id="login",
@@ -165,9 +181,8 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
                             type=TextSelectorType.EMAIL, autocomplete="username"
                         )
                     ),
-                    vol.Required(
-                        CONF_PASSWORD,
-                        description={"suggested_value": config.get(CONF_PASSWORD)},
+                    (vol.Optional if password_optional else vol.Required)(
+                        CONF_PASSWORD
                     ): TextSelector(
                         TextSelectorConfig(
                             type=TextSelectorType.PASSWORD,
@@ -191,7 +206,10 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
                                         )
                                     )
                                 ),
-                                **schema_proxy(suggested_value=config.get(CONF_PROXY)),
+                                **schema_proxy(
+                                    suggested_value=config.get(CONF_PROXY),
+                                    stored_proxy=stored.get(CONF_PROXY),
+                                ),
                             }
                         )
                     ),
@@ -213,7 +231,6 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
         self, form_data: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Verify email 2FA code."""
-        code: str | None = None
         errors: dict[str, str] | None = None
 
         if form_data is not None:
@@ -230,10 +247,7 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="email_2fa",
             data_schema=vol.Schema(
                 {
-                    vol.Required(
-                        CONF_EMAIL_2FA_CODE,
-                        description={"suggested_value": code},
-                    ): selector_2fa_code,
+                    vol.Required(CONF_EMAIL_2FA_CODE): selector_2fa_code,
                 }
             ),
             errors=errors,
@@ -243,7 +257,6 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
         self, form_data: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Verify 2FA code."""
-        code: str | None = None
         errors: dict[str, str] | None = None
 
         if form_data is not None:
@@ -260,10 +273,7 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="2fa",
             data_schema=vol.Schema(
                 {
-                    vol.Required(
-                        CONF_2FA_CODE,
-                        description={"suggested_value": code},
-                    ): selector_2fa_code,
+                    vol.Required(CONF_2FA_CODE): selector_2fa_code,
                 }
             ),
             errors=errors,
@@ -276,8 +286,10 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
         options: VRChatConfigData | None = None
         errors: dict[str, str] | None = None
 
+        entry = self.entry
+        stored = entry.data if entry is not None else {}
         if form_data is not None:
-            options = form_data.get(CONF_OPTIONS, {})
+            options = restore_proxy(form_data.get(CONF_OPTIONS, {}), stored)
             cookie = remove_options_from_dict(form_data)
 
             await self.set_api(VRChatAPI(options, cookie, user_agent=USER_AGENT))
@@ -287,12 +299,8 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
             except vrchatapi.exceptions.ApiException as error:
                 errors = {"base": _auth_error_key(error, method="cookie")}
 
-        entry = self.entry
-
         if options is None:
-            options = (
-                {CONF_PROXY: entry.data.get(CONF_PROXY)} if entry is not None else {}
-            )
+            options = {CONF_PROXY: stored.get(CONF_PROXY)}
 
         return self.async_show_form(
             step_id="enter_cookies",
@@ -306,7 +314,10 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
                     ),
                     vol.Optional(CONF_OPTIONS): section(
                         vol.Schema(
-                            schema_proxy(suggested_value=options.get(CONF_PROXY))
+                            schema_proxy(
+                                suggested_value=options.get(CONF_PROXY),
+                                stored_proxy=stored.get(CONF_PROXY),
+                            )
                         )
                     ),
                 }
@@ -394,11 +405,49 @@ selector_2fa_code: Final = TextSelector(
 )
 
 
-def schema_proxy(suggested_value: str | None = None):
-    """Get proxy schema."""
-    return {
+def proxy_is_sensitive(proxy: str | None) -> bool:
+    """Do not suggest a proxy with credentials or arbitrary private URL parts."""
+    if not proxy:
+        return False
+    try:
+        url = urlsplit(proxy)
+        return bool(
+            url.username is not None
+            or url.password is not None
+            or url.query
+            or url.fragment
+            or url.path not in ("", "/")
+            or not url.hostname
+        )
+    except ValueError:
+        return True
+
+
+def restore_proxy(options: dict[str, Any], stored: dict[str, Any]) -> dict[str, Any]:
+    """Keep a hidden saved proxy when blank, unless explicitly cleared."""
+    options = options.copy()
+    clear_saved = options.pop(CONF_CLEAR_SAVED_PROXY, False)
+    if not options.get(CONF_PROXY):
+        options.pop(CONF_PROXY, None)
+        if not clear_saved and proxy_is_sensitive(stored.get(CONF_PROXY)):
+            options[CONF_PROXY] = stored[CONF_PROXY]
+    return options
+
+
+def schema_proxy(
+    suggested_value: str | None = None, stored_proxy: str | None = None
+):
+    """Suggest only non-sensitive proxy addresses."""
+    fields = {
         vol.Optional(
             CONF_PROXY,
-            description={"suggested_value": suggested_value},
+            description={
+                "suggested_value": (
+                    None if proxy_is_sensitive(suggested_value) else suggested_value
+                )
+            },
         ): TextSelector(TextSelectorConfig(type=TextSelectorType.URL))
     }
+    if proxy_is_sensitive(stored_proxy):
+        fields[vol.Optional(CONF_CLEAR_SAVED_PROXY, default=False)] = BooleanSelector()
+    return fields

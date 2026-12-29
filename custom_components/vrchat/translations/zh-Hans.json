@@ -13,7 +13,8 @@
       "invalid_2fa": "验证码无效或已过期。",
       "rate_limited": "请求过多，请稍后重试。",
       "unknown": "发生意外错误。",
-      "unique_id_mismatch": "用户 ID 与此配置条目的 ID 不匹配。请重新配置并确保账号正确，或添加新条目。\n预期 ID：{expected_id}\n实际 ID：{got_id}"
+      "unique_id_mismatch": "用户 ID 与此配置条目的 ID 不匹配。请重新配置并确保账号正确，或添加新条目。\n预期 ID：{expected_id}\n实际 ID：{got_id}",
+      "password_required": "请输入此账号的密码。"
     },
     "step": {
       "choose_auth_method": {
@@ -39,12 +40,17 @@
             "name": "选项",
             "data": {
               "2fa_code_entity": "2FA 验证码实体",
-              "proxy": "代理"
+              "proxy": "代理",
+              "clear_saved_proxy": "清除已保存的认证代理"
             },
             "data_description": {
-              "2fa_code_entity": "一个提供最新 2FA 验证码的实体，用于自动验证。可以是 [OTP 传感器]({otp_url}) 或是将验证码填入 [文本输入框 (Input text)]({input_text_url}) 的自定义方案。\n**不适用于**邮件 2FA。"
+              "2fa_code_entity": "一个提供最新 2FA 验证码的实体，用于自动验证。可以是 [OTP 传感器]({otp_url}) 或是将验证码填入 [文本输入框 (Input text)]({input_text_url}) 的自定义方案。\n**不适用于**邮件 2FA。",
+              "proxy": "含认证信息的已保存代理不会显示。留空可保留该代理，或勾选下方清除选项。"
             }
           }
+        },
+        "data_description": {
+          "password": "重新配置同一账号时，留空可保留已保存的密码。"
         }
       },
       "email_2fa": {
@@ -67,7 +73,11 @@
           "options": {
             "name": "选项",
             "data": {
-              "proxy": "代理"
+              "proxy": "代理",
+              "clear_saved_proxy": "清除已保存的认证代理"
+            },
+            "data_description": {
+              "proxy": "含认证信息的已保存代理不会显示。留空可保留该代理，或勾选下方清除选项。"
             }
           }
         }
