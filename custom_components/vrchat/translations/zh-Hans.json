@@ -101,6 +101,21 @@
     },
     "auto_2fa_not_ready": {
       "message": "正在等待 {2fa_code_entity} 提供六位验证码。"
+    },
+    "invalid_account": {
+      "message": "请选择有效的 VRChat 账号。"
+    },
+    "account_not_loaded": {
+      "message": "所选 VRChat 账号尚未加载。"
+    },
+    "status_update_rate_limited": {
+      "message": "VRChat 请求过多，请稍后重试。"
+    },
+    "status_update_auth_failed": {
+      "message": "无法认证此 VRChat 账号，请重新认证。"
+    },
+    "status_update_failed": {
+      "message": "无法更新 VRChat 状态，请稍后重试。"
     }
   },
   "selector": {

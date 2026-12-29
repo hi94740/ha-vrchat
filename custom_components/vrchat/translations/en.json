@@ -101,6 +101,21 @@
     },
     "auto_2fa_not_ready": {
       "message": "Waiting for a six-digit verification code from {2fa_code_entity}."
+    },
+    "invalid_account": {
+      "message": "Select a valid VRChat account."
+    },
+    "account_not_loaded": {
+      "message": "The selected VRChat account is not loaded."
+    },
+    "status_update_rate_limited": {
+      "message": "Too many requests to VRChat. Please try again later."
+    },
+    "status_update_auth_failed": {
+      "message": "Unable to authenticate this VRChat account. Please reauthenticate."
+    },
+    "status_update_failed": {
+      "message": "Unable to update the VRChat status. Please try again later."
     }
   },
   "selector": {
