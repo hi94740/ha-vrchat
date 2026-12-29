@@ -97,6 +97,6 @@ async def async_remove_entry(hass: HomeAssistant, entry: VRChatConfigEntry) -> N
             ) as api:
                 await api.logout()
         except Exception:
-            _LOGGER.exception("Error logging out.")
+            _LOGGER.warning("Unable to log out of VRChat.")
     if removed_cookie_store := VRChatAuthCookieStore.pop(unique_id, None):
         await removed_cookie_store.async_remove()

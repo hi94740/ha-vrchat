@@ -254,7 +254,8 @@ def make_reauth_coordinator() -> tuple[VRChatAccountDataCoordinator, MagicMock]:
         async_start_reauth=MagicMock(),
     )
     coordinator.hass = SimpleNamespace(
-        states=SimpleNamespace(get=lambda _: SimpleNamespace(state="123456"))
+        states=SimpleNamespace(get=lambda _: SimpleNamespace(state="123456")),
+        config_entries=SimpleNamespace(async_schedule_reload=MagicMock()),
     )
     coordinator.device_registry = SimpleNamespace(
         async_get_device_by_identifier=MagicMock(return_value=None)
@@ -296,7 +297,8 @@ async def test_failed_reauthentication_keeps_existing_user(
     assert existing.user is old_user
     assert coordinator.client.api is not replacement_api
     replacement_api.close.assert_awaited_once()
-    coordinator.config_entry.async_start_reauth.assert_called_once()
+    coordinator.config_entry.async_start_reauth.assert_not_called()
+    coordinator.hass.config_entries.async_schedule_reload.assert_called_once_with("entry")
 
 
 @pytest.mark.asyncio

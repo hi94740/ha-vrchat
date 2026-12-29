@@ -74,10 +74,14 @@ async def test_recovery_does_not_start_login_until_code_is_ready(monkeypatch):
     runtime = object.__new__(coordinator.VRChatAccountDataCoordinator)
     runtime.hass = hass_for("unavailable")
     runtime.config_entry = SimpleNamespace(
+        entry_id="entry",
         data={"2fa_code_entity": ENTITY}, async_start_reauth=MagicMock(),
     )
+    runtime.hass.config_entries = SimpleNamespace(async_schedule_reload=MagicMock())
     runtime.client = SimpleNamespace(api=SimpleNamespace(copy=MagicMock()))
     runtime.auto_restart = True
     monkeypatch.setattr(coordinator, "RESTART_DUE_TO_AUTH_ERROR_BACKOFFS", [0, 0])
     await runtime._reauthenticate()
     runtime.client.api.copy.assert_not_called()
+    runtime.config_entry.async_start_reauth.assert_not_called()
+    runtime.hass.config_entries.async_schedule_reload.assert_called_once_with("entry")

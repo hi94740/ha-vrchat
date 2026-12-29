@@ -36,13 +36,18 @@ async def test_pipeline_failures_do_not_log_session_tokens(
         start=AsyncMock(side_effect=start), close=AsyncMock()
     )
     entry = SimpleNamespace(
+        entry_id="fixture_entry",
         unique_id="usr_handshake_fixture",
         title="Fixture",
         data={coordinator.CONF_2FA_CODE_ENTITY: "sensor.fixture"},
         async_start_reauth=MagicMock(),
     )
     store = SimpleNamespace(async_load=AsyncMock(return_value={}))
-    hass = SimpleNamespace(states={"sensor.fixture": SimpleNamespace(state="000000")})
+    hass = SimpleNamespace(
+        states={"sensor.fixture": SimpleNamespace(state="000000")},
+        config_entries=SimpleNamespace(async_schedule_reload=MagicMock()),
+    )
+    caplog.set_level("DEBUG", logger=coordinator.__name__)
     monkeypatch.setattr(coordinator.dr, "async_get", MagicMock())
     monkeypatch.setattr(coordinator, "VRChatAPI", MagicMock(return_value=api))
     monkeypatch.setattr(coordinator, "get_vrchat_auth_cookie_store", lambda *_: store)
@@ -57,16 +62,27 @@ async def test_pipeline_failures_do_not_log_session_tokens(
         await runtime._reauthenticate()
         assert replacement.start.await_count == 2
         assert replacement.close.await_count == 2
-        entry.async_start_reauth.assert_called_once_with(hass)
+        if status == 401:
+            entry.async_start_reauth.assert_called_once_with(hass)
+            hass.config_entries.async_schedule_reload.assert_not_called()
+        else:
+            entry.async_start_reauth.assert_not_called()
+            hass.config_entries.async_schedule_reload.assert_called_once_with("fixture_entry")
         assert "VRChat account recovery failed" in caplog.text
     else:
-        with pytest.raises(coordinator.VRChatAccountSetupFailed):
+        error_type = (
+            coordinator.VRChatAccountAuthFailed
+            if status == 401 else coordinator.VRChatAccountSetupFailed
+        )
+        with pytest.raises(error_type):
             await runtime.async_start()
         replacement.close.assert_awaited_once()
-        assert "Unknown setup error" in caplog.text
+        if status == 503:
+            assert "VRChat setup will retry" in caplog.text
 
-    assert f"HTTP {status}" in caplog.text
-    assert "Traceback" in caplog.text
+    if recovery or status == 503:
+        assert f"HTTP {status}" in caplog.text
+    assert "Traceback" not in caplog.text
     assert token not in caplog.text
     assert "authToken" not in caplog.text
     assert "untrusted response" not in caplog.text

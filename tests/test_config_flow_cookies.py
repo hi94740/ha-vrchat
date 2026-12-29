@@ -701,7 +701,7 @@ async def test_cookie_form_masks_and_never_suggests_secrets(
         ("2fa", {"2fa_code": "000000"}, 400, "invalid_2fa"),
         ("email_2fa", {"email_2fa_code": "000000"}, 422, "invalid_2fa"),
         ("enter_cookies", {"auth": "dummy"}, 401, "invalid_cookie"),
-        ("enter_cookies", {"auth": "dummy"}, 503, "unknown"),
+        ("enter_cookies", {"auth": "dummy"}, 503, "cannot_connect"),
     ],
 )
 async def test_auth_errors_render_only_localized_keys(

@@ -15,7 +15,8 @@
       "unknown": "发生意外错误。",
       "unique_id_mismatch": "用户 ID 与此配置条目的 ID 不匹配。请重新配置并确保账号正确，或添加新条目。\n预期 ID：{expected_id}\n实际 ID：{got_id}",
       "password_required": "请输入此账号的密码。",
-      "auto_2fa_not_ready": "自动验证码暂不可用，请手动输入验证码。"
+      "auto_2fa_not_ready": "自动验证码暂不可用，请手动输入验证码。",
+      "cannot_connect": "无法连接 VRChat。请检查网络连接并重试。"
     },
     "step": {
       "choose_auth_method": {

@@ -21,7 +21,6 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import EntityPlatform
-from vrchatapi.exceptions import UnauthorizedException
 from vrchatapi.highlevel import (
     AccountIdMismatch,
     TwoFactorAuthChallenge,
@@ -38,6 +37,7 @@ from vrchatapi.highlevel.presence import (
 from vrchatapi.highlevel.types import CurrentUser, HighLevelUserData, User
 from vrchatapi.websocket import VRChatEvent, VRChatWebSocketError
 
+from .api_errors import API_ERRORS, is_auth_error, retry_after, safe_failure_label
 from .const import (
     CONF_2FA_CODE_ENTITY,
     DOMAIN,
@@ -181,25 +181,23 @@ class VRChatAccountDataCoordinator:
     async def async_start(self) -> None:
         """Authenticate and start the SDK account."""
         assert self.config_entry.unique_id is not None
-        api = VRChatAPI(
-            self.config_entry.data,
-            await self.cookie_store.async_load(),
-            user_agent=USER_AGENT,
-        )
-        self.client = self._new_client(api)
-        initial = InitialCurrentUserData.pop(self.config_entry.unique_id, None)
+        api = None
         try:
+            api = VRChatAPI(
+                self.config_entry.data,
+                await self.cookie_store.async_load(),
+                user_agent=USER_AGENT,
+            )
+            self.client = self._new_client(api)
+            initial = InitialCurrentUserData.pop(self.config_entry.unique_id, None)
             if initial is None:
                 initial = await self._authenticate_api(api)
             await self.client.start(initial)
         except (ConfigEntryAuthFailed, ConfigEntryNotReady, ConfigEntryError):
-            await self.client.close()
+            await self._close_failed_setup(api)
             raise
-        except UnauthorizedException:
-            await self.client.close()
-            raise VRChatAccountAuthFailed(self.config_entry) from None
         except AccountIdMismatch as error:
-            await self.client.close()
+            await self._close_failed_setup(api)
             raise ConfigEntryError(
                 translation_domain=DOMAIN,
                 translation_key="unique_id_mismatch",
@@ -208,11 +206,30 @@ class VRChatAccountDataCoordinator:
                     "expected_id": error.expected,
                     "got_id": error.actual,
                 },
-            ) from error
-        except Exception as error:
-            await self.client.close()
-            _LOGGER.exception("Unknown setup error")
-            raise VRChatAccountSetupFailed(self.config_entry) from error
+            ) from None
+        except API_ERRORS as error:
+            await self._close_failed_setup(api)
+            if is_auth_error(error):
+                raise VRChatAccountAuthFailed(self.config_entry) from None
+            # HA logs and retries ConfigEntryNotReady, honoring Retry-After.
+            _LOGGER.debug("VRChat setup will retry (%s)", safe_failure_label(error))
+            raise VRChatAccountSetupFailed(
+                self.config_entry, retry_after=retry_after(error)
+            ) from None
+        except Exception:
+            await self._close_failed_setup(api)
+            _LOGGER.error("Unexpected VRChat setup error")
+            raise VRChatAccountSetupFailed(self.config_entry) from None
+
+    async def _close_failed_setup(self, api: VRChatAPI | None) -> None:
+        """Dispose a partial client without exposing the failed response."""
+        try:
+            if self.client is not None:
+                await self.client.close()
+            elif api is not None:
+                await api.close()
+        except Exception:
+            _LOGGER.warning("Unable to close VRChat client after failed setup")
 
     def async_register_account_device(self) -> None:
         """Ensure the parent device exists before registering any friend entities."""
@@ -282,15 +299,19 @@ class VRChatAccountDataCoordinator:
         old_client = self.client
         if old_client is None:
             return
+        retry_delay = 0.0
+        retry_setup = False
         for delay in RESTART_DUE_TO_AUTH_ERROR_BACKOFFS:
             if self.code_entity_id is None:
                 break
-            if delay:
+            if delay := max(delay, retry_delay):
                 await asyncio.sleep(delay)
+            retry_delay = 0.0
             if not self.auto_restart:
                 return
             if get_totp_code(self.hass, self.code_entity_id) is None:
                 # Do not start another login while the code source is unready.
+                retry_setup = True
                 continue
             api = old_client.api.copy()
             api.clear_cookie()
@@ -301,12 +322,26 @@ class VRChatAccountDataCoordinator:
             except asyncio.CancelledError:
                 await replacement.close()
                 raise
-            except UnauthorizedException:
+            except ConfigEntryAuthFailed:
                 await replacement.close()
+                retry_setup = False
+                continue
+            except API_ERRORS as error:
+                await replacement.close()
+                retry_setup = not is_auth_error(error)
+                retry_delay = retry_after(error) or 0.0
+                _LOGGER.debug(
+                    "VRChat account recovery failed (%s)", safe_failure_label(error)
+                )
+                continue
+            except ConfigEntryNotReady:
+                await replacement.close()
+                retry_setup = True
                 continue
             except Exception:
-                _LOGGER.exception("VRChat account recovery failed")
+                _LOGGER.error("Unexpected VRChat account recovery error")
                 await replacement.close()
+                retry_setup = True
                 continue
             # Finish the handoff as one owned task even if shutdown cancels
             # the reauthentication caller while registrations are draining.
@@ -315,6 +350,16 @@ class VRChatAccountDataCoordinator:
                     self._async_commit_reauthentication(old_client, replacement)
                 )
             )
+            return
+        if not self.auto_restart:
+            return
+        if retry_setup:
+            # Hand transient failures to HA's native setup retry rather than
+            # presenting a login failure. Never reload before a server cooldown.
+            if retry_delay:
+                await asyncio.sleep(retry_delay)
+            if self.auto_restart:
+                self.hass.config_entries.async_schedule_reload(self.config_entry.entry_id)
             return
         self.config_entry.async_start_reauth(self.hass)
 
@@ -351,7 +396,7 @@ class VRChatAccountDataCoordinator:
             try:
                 await old_client.close()
             except Exception:
-                _LOGGER.exception("Failed to close the previous VRChat account")
+                _LOGGER.warning("Failed to close the previous VRChat account")
 
     def _pipeline_event(
         self,
@@ -618,11 +663,14 @@ class VRChatUserDataCoordinator:
 class VRChatAccountSetupFailed(ConfigEntryNotReady):
     """VRChat account setup failed error."""
 
-    def __init__(self, config_entry: VRChatConfigEntry) -> None:
+    def __init__(
+        self, config_entry: VRChatConfigEntry, *, retry_after: float | None = None
+    ) -> None:
         super().__init__(
             translation_domain=DOMAIN,
             translation_key="setup_failed",
             translation_placeholders={"config_entry_title": config_entry.title},
+            retry_after=retry_after,
         )
 
 
@@ -745,7 +793,7 @@ class VRChatUserDataEntity(Entity):
             ):
                 self.async_write_ha_state()
         except Exception:
-            _LOGGER.exception("Unable to update VRChat world metadata")
+            _LOGGER.warning("Unable to update VRChat world metadata")
 
     @property
     def available(self):
