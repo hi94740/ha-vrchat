@@ -14,7 +14,8 @@
       "rate_limited": "Too many requests. Please try again later.",
       "unknown": "An unexpected error occurred.",
       "unique_id_mismatch": "User ID does not match the ID of this config entry. Please reconfigure and make sure the account is correct or add a new entry instead.\nExpected ID: {expected_id}\nGot ID: {got_id}",
-      "password_required": "Enter the password for this account."
+      "password_required": "Enter the password for this account.",
+      "auto_2fa_not_ready": "The automatic verification code is not available. Enter the code manually."
     },
     "step": {
       "choose_auth_method": {
@@ -96,6 +97,9 @@
     },
     "setup_failed": {
       "message": "Unable to set up VRChat account {config_entry_title}. Home Assistant will retry."
+    },
+    "auto_2fa_not_ready": {
+      "message": "Waiting for a six-digit verification code from {2fa_code_entity}."
     }
   },
   "selector": {

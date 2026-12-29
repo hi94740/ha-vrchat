@@ -49,7 +49,7 @@ from .const import (
 )
 from .public_profile import public_event_content, public_profile
 from .store import InitialCurrentUserData, get_vrchat_auth_cookie_store
-from .utils import async_finish_task
+from .utils import async_finish_task, get_totp_code
 
 _LOGGER = logging.getLogger(__name__)
 EXCEPTION_MESSAGE_VRCHAT_WEBSOCKET_EVENT: Final = (
@@ -136,15 +136,17 @@ class VRChatAccountDataCoordinator:
         except TwoFactorAuthRequired as error:
             if (
                 error.challenge is not TwoFactorAuthChallenge.TOTP
-                or (code_entity := self.code_entity) is None
+                or self.code_entity_id is None
             ):
                 raise
+        if (code := get_totp_code(self.hass, self.code_entity_id)) is None:
+            raise VRChatAutomaticCodeNotReady(self.config_entry, self.code_entity_id)
         # Do not retain the challenge response (which can issue cookies) in
         # the exception context of verification or the subsequent user request.
         try:
-            await api.verify2_fa(code_entity.state)
+            await api.verify2_fa(code)
         except vrchatapi.exceptions.ApiException as auth_error:
-            if auth_error.status in (400, 401):
+            if auth_error.status in (400, 401, 403, 422):
                 raise VRChatAccountAuthFailed(
                     self.config_entry,
                     translation_key="auto_2fa_auth_failed",
@@ -281,12 +283,15 @@ class VRChatAccountDataCoordinator:
         if old_client is None:
             return
         for delay in RESTART_DUE_TO_AUTH_ERROR_BACKOFFS:
-            if self.code_entity is None:
+            if self.code_entity_id is None:
                 break
             if delay:
                 await asyncio.sleep(delay)
             if not self.auto_restart:
                 return
+            if get_totp_code(self.hass, self.code_entity_id) is None:
+                # Do not start another login while the code source is unready.
+                continue
             api = old_client.api.copy()
             api.clear_cookie()
             replacement = self._new_client(api, notify=False)
@@ -618,6 +623,17 @@ class VRChatAccountSetupFailed(ConfigEntryNotReady):
             translation_domain=DOMAIN,
             translation_key="setup_failed",
             translation_placeholders={"config_entry_title": config_entry.title},
+        )
+
+
+class VRChatAutomaticCodeNotReady(ConfigEntryNotReady):
+    """The configured automatic TOTP code source is not ready."""
+
+    def __init__(self, config_entry: VRChatConfigEntry, entity_id: str) -> None:
+        super().__init__(
+            translation_domain=DOMAIN,
+            translation_key="auto_2fa_not_ready",
+            translation_placeholders={"2fa_code_entity": entity_id},
         )
 
 

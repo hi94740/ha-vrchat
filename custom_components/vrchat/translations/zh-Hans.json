@@ -14,7 +14,8 @@
       "rate_limited": "请求过多，请稍后重试。",
       "unknown": "发生意外错误。",
       "unique_id_mismatch": "用户 ID 与此配置条目的 ID 不匹配。请重新配置并确保账号正确，或添加新条目。\n预期 ID：{expected_id}\n实际 ID：{got_id}",
-      "password_required": "请输入此账号的密码。"
+      "password_required": "请输入此账号的密码。",
+      "auto_2fa_not_ready": "自动验证码暂不可用，请手动输入验证码。"
     },
     "step": {
       "choose_auth_method": {
@@ -96,6 +97,9 @@
     },
     "setup_failed": {
       "message": "无法设置 VRChat 账号 {config_entry_title}，Home Assistant 将重试。"
+    },
+    "auto_2fa_not_ready": {
+      "message": "正在等待 {2fa_code_entity} 提供六位验证码。"
     }
   },
   "selector": {

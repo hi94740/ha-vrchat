@@ -44,7 +44,7 @@ from .store import (
     VRChatConfigData,
     get_vrchat_auth_cookie_store,
 )
-from .utils import async_finish_task
+from .utils import async_finish_task, get_totp_code
 
 CONF_CLEAR_SAVED_PROXY: Final = "clear_saved_proxy"
 
@@ -150,11 +150,11 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
                     if error.challenge is TwoFactorAuthChallenge.TOTP:
                         if CONF_2FA_CODE_ENTITY not in config:
                             return await self.async_step_2fa()
+                        if (code := get_totp_code(self.hass, config[CONF_2FA_CODE_ENTITY])) is None:
+                            return await self.async_step_2fa(initial_error="auto_2fa_not_ready")
                         method = "2fa"
                         try:
-                            await self.api.verify2_fa(
-                                self.hass.states.get(config[CONF_2FA_CODE_ENTITY]).state
-                            )
+                            await self.api.verify2_fa(code)
                             method = "login"
                             return await self.authenticate()
                         except vrchatapi.exceptions.ApiException as error:
@@ -254,10 +254,13 @@ class VRChatConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     async def async_step_2fa(
-        self, form_data: dict[str, Any] | None = None
+        self,
+        form_data: dict[str, Any] | None = None,
+        *,
+        initial_error: str | None = None,
     ) -> ConfigFlowResult:
         """Verify 2FA code."""
-        errors: dict[str, str] | None = None
+        errors = {"base": initial_error} if initial_error else None
 
         if form_data is not None:
             method = "2fa"
