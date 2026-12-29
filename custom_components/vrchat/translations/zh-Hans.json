@@ -77,6 +77,15 @@
   "exceptions": {
     "unique_id_mismatch": {
       "message": "用户 ID 与此配置条目的 ID 不匹配。请重新配置并确保账号正确，或添加新条目。\n预期 ID：{expected_id}\n实际 ID：{got_id}"
+    },
+    "auth_failed": {
+      "message": "账号 {config_entry_title} 认证失败，请重新认证。"
+    },
+    "auto_2fa_auth_failed": {
+      "message": "账号 {config_entry_title} 自动双重认证失败，请检查 {2fa_code_entity} 提供的验证码。"
+    },
+    "setup_failed": {
+      "message": "无法设置 VRChat 账号 {config_entry_title}，Home Assistant 将重试。"
     }
   },
   "selector": {

@@ -77,6 +77,15 @@
   "exceptions": {
     "unique_id_mismatch": {
       "message": "User ID does not match the ID of this config entry. Please reconfigure and make sure the account is correct or add a new entry instead.\nExpected ID: {expected_id}\nGot ID: {got_id}"
+    },
+    "auth_failed": {
+      "message": "Authentication failed for {config_entry_title}. Please reauthenticate."
+    },
+    "auto_2fa_auth_failed": {
+      "message": "Automatic two-factor authentication failed for {config_entry_title}. Check the verification code provided by {2fa_code_entity}."
+    },
+    "setup_failed": {
+      "message": "Unable to set up VRChat account {config_entry_title}. Home Assistant will retry."
     }
   },
   "selector": {

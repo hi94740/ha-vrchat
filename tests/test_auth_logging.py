@@ -57,3 +57,26 @@ async def test_invalid_automatic_code_does_not_chain_sdk_response():
     with pytest.raises(coordinator.VRChatAccountAuthFailed) as err:
         await runtime._authenticate_api(api)
     assert "fixture-cookie-secret" not in "".join(traceback.format_exception(err.value))
+
+
+@pytest.mark.parametrize("lang", ["en", "zh-Hans"])
+def test_auth_and_setup_error_translations(lang):
+    """Reviewer-requested exception keys have all matching placeholders."""
+    import json
+    from pathlib import Path
+    import string
+
+    base = Path(coordinator.__file__).parent / "translations"
+    strings = json.loads((base / f"{lang}.json").read_text())["exceptions"]
+    expected = {
+        "auth_failed": {"config_entry_title"},
+        "auto_2fa_auth_failed": {"config_entry_title", "2fa_code_entity"},
+        "setup_failed": {"config_entry_title"},
+    }
+    for key, placeholders in expected.items():
+        fields = {
+            name
+            for _, name, _, _ in string.Formatter().parse(strings[key]["message"])
+            if name is not None
+        }
+        assert fields == placeholders
